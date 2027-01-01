@@ -31,7 +31,7 @@ jobs:
         run: pyinstaller --noconfirm --onefile --windowed --name IsleGlass --icon icon.ico --add-data "icon.ico;." main.py
       - name: Generate SHA-256 checksum
         run: python -c "import hashlib, pathlib; p = pathlib.Path('dist/IsleGlass.exe'); h = hashlib.sha256(p.read_bytes()).hexdigest(); pathlib.Path('dist/IsleGlass.exe.sha256').write_text(f'{h}  IsleGlass.exe\n', encoding='utf-8'); print(h)"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: IsleGlass
           path: |
