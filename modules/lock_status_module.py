@@ -2,7 +2,7 @@ import ctypes
 import time
 from typing import Tuple
 # pyrefly: ignore [missing-import]
-from PySide6.QtGui import QPainter, QColor, QFont, QPen, QBrush, QLinearGradient
+from PySide6.QtGui import QPainter, QColor, QFont, QFontMetrics, QPen, QBrush, QLinearGradient
 # pyrefly: ignore [missing-import]
 from PySide6.QtCore import QRect, Qt, QRectF
 from core.module import BaseModule
@@ -39,10 +39,10 @@ class LockStatusModule(BaseModule):
         return (time.time() - self.alert_time) < 1.8
 
     def get_idle_size(self) -> Tuple[int, int]:
-        return (150, 36)
+        return (154, 36)
 
     def get_expanded_size(self) -> Tuple[int, int]:
-        return (150, 36)
+        return (154, 36)
 
     def on_tick(self, step: int):
         curr_caps = self._get_caps_state()
@@ -73,27 +73,36 @@ class LockStatusModule(BaseModule):
 
         painter.save()
         
-        # Draw status indicator dot / icon
-        cx = rect.left() + 24
-        cy = rect.center().y()
-        r = 5.0
+        font = QFont("Segoe UI", 10, QFont.Weight.Bold)
+        fm = QFontMetrics(font)
+        text_w = fm.horizontalAdvance(text_str)
+
+        r = 4.5
+        dot_d = r * 2.0
+        gap = 8.0
+        total_w = dot_d + gap + text_w
+        # Balance horizontal placement and bias slightly left so longer labels (NUM LOCK / CAPS LOCK) sit symmetrically inside curved notch corners
+        start_x = max(12.0, (rect.width() - total_w) / 2.0 - 1.5)
+
+        cx = rect.left() + start_x + r
+        cy = rect.center().y() + 0.5
 
         if is_on:
             # Outer glow ring
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(255, 179, 0, 70))
-            painter.drawEllipse(QRectF(cx - r*1.6, cy - r*1.6, r*3.2, r*3.2))
+            painter.drawEllipse(QRectF(cx - r * 1.55, cy - r * 1.55, r * 3.1, r * 3.1))
 
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(dot_color)
-        painter.drawEllipse(QRectF(cx - r, cy - r, r*2, r*2))
+        painter.drawEllipse(QRectF(cx - r, cy - r, dot_d, dot_d))
 
         # Text label
-        font = QFont("Segoe UI", 10, QFont.Weight.Bold)
         painter.setFont(font)
         painter.setPen(QColor(255, 255, 255, 240 if is_on else 170))
 
-        text_rect = QRect(rect.left() + 40, rect.top(), rect.width() - 50, rect.height())
+        text_x = rect.left() + start_x + dot_d + gap
+        text_rect = QRectF(text_x, rect.top(), max(20.0, rect.right() - text_x - 8.0), rect.height())
         painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, text_str)
         
         painter.restore()

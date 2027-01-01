@@ -696,7 +696,7 @@ class IsleGlass(QWidget):
             painter.drawEllipse(QRectF(dot_cx - dot_r, dot_cy - dot_r, dot_r*2, dot_r*2))
 
         # Subtle bottom-center indicator bar when double-click hard-locked (matches active module / album accent)
-        if self.current_state == "mini_player" and getattr(self, '_hard_locked', False):
+        if self.current_state == "mini_player" and getattr(self, '_hard_locked', False) and rect.height() >= 64:
             lock_col = None
             if self.active_module and hasattr(self.active_module, 'get_accent_color'):
                 lock_col = self.active_module.get_accent_color()

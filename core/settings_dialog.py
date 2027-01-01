@@ -37,8 +37,8 @@ class IsleGlassSettingsDialog(QDialog):
     _install_result_signal = Signal(bool, str)
 
     _MODULE_LABELS = {
-        "MediaModule": "Media & Lyrics",
-        "ControlModule": "Volume & Brightness",
+        "MediaModule": "Media && Lyrics",
+        "ControlModule": "Volume && Brightness",
         "ShelfModule": "IsleDrop",
         "TimerModule": "Focus Timer",
         "WifiModule": "Wi-Fi",
@@ -53,7 +53,7 @@ class IsleGlassSettingsDialog(QDialog):
         super().__init__(parent)
         self.island = island
         self._pending_update = getattr(island, "latest_update_info", None)
-        self.setWindowTitle("IsleGlass Settings")
+        self.setWindowTitle("Settings")
         icon = QApplication.windowIcon()
         if not icon.isNull():
             self.setWindowIcon(icon)
@@ -208,7 +208,7 @@ class IsleGlassSettingsDialog(QDialog):
         sens_row.addWidget(self.sens_val)
         form.addRow("Scroll Sensitivity:", sens_row)
 
-        self.fullscreen_chk = QCheckBox("Auto-hide during fullscreen apps & games")
+        self.fullscreen_chk = QCheckBox("Auto-hide during fullscreen apps && games")
         self.fullscreen_chk.setChecked(bool(getattr(island, "auto_hide_fullscreen", True)))
         self.fullscreen_chk.toggled.connect(self._apply_live)
         form.addRow("", self.fullscreen_chk)

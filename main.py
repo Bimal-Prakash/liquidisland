@@ -143,12 +143,9 @@ def disable_process_power_throttling():
         pass
 
 def set_windows_app_id():
-    """Assign an explicit AppUserModelID so Windows taskbar shows IsleGlass's icon instead of python.exe."""
-    try:
-        import ctypes
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("IsleGlass.App.1")
-    except Exception:
-        pass
+    """Assign an explicit AppUserModelID so Windows taskbar shows IsleGlass instead of python.exe."""
+    from core.win_app_identity import set_process_app_id
+    set_process_app_id()
 
 def main():
     set_windows_app_id()
@@ -156,7 +153,11 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName("IsleGlass")
     app.setApplicationDisplayName("IsleGlass")
-    app.setWindowIcon(QIcon(get_resource_path('icon.ico')))
+    app.setDesktopFileName("IsleGlass")
+    icon_path = get_resource_path('icon.ico')
+    app.setWindowIcon(QIcon(icon_path))
+    from core.win_app_identity import install_app_identity
+    install_app_identity(app, icon_path=icon_path, main_py_path=os.path.abspath(__file__))
     prompt_install()
     app.setQuitOnLastWindowClosed(False)
     

@@ -1,10 +1,15 @@
 import asyncio
+import logging
 import threading
+import time
 # pyrefly: ignore [missing-import]
 from PySide6.QtGui import QPainter, QColor, QFont, QPen, QLinearGradient, QBrush
 # pyrefly: ignore [missing-import]
 from PySide6.QtCore import QRect, QRectF, Qt, QPointF
 from core.module import BaseModule
+
+LOGGER = logging.getLogger("isleglass.bluetooth")
+
 
 class BluetoothModule(BaseModule):
     def __init__(self, island):
@@ -13,12 +18,14 @@ class BluetoothModule(BaseModule):
         self.device_name = "Not Connected"
         self.connected = False
         self.is_on = True
-        self.last_toggle_time = 0
+        self.last_toggle_time = 0.0
         self._running = False
+        self._loop = None
+        self._wake_event = None
         self.glow_intensity = 0.5
         self.glow_progress = 1.0
         self.last_time = 0
-        
+
     @property
     def priority(self) -> int:
         return 1
@@ -37,11 +44,21 @@ class BluetoothModule(BaseModule):
 
     def on_start(self):
         self._running = True
-        self.poll_thread = threading.Thread(target=self.start_poller, daemon=True)
+        self.poll_thread = threading.Thread(target=self.start_poller, name="isleglass-bluetooth", daemon=True)
         self.poll_thread.start()
 
     def on_stop(self):
         self._running = False
+        self._trigger_wake()
+
+    def _trigger_wake(self):
+        loop = self._loop
+        ev = self._wake_event
+        if loop is not None and ev is not None:
+            try:
+                loop.call_soon_threadsafe(ev.set)
+            except Exception:
+                pass
 
     def on_tick(self, anim_step):
         import time
@@ -72,6 +89,18 @@ class BluetoothModule(BaseModule):
     def start_poller(self):
         asyncio.run(self.poll_bluetooth())
         
+    @staticmethod
+    def _is_aep_connected(dev_info) -> bool | None:
+        try:
+            prop = dev_info.properties.get("System.Devices.Aep.IsConnected")
+            if prop is None:
+                return None
+            # pyrefly: ignore [missing-import]
+            import winsdk.windows.foundation as wf
+            return bool(wf.IPropertyValue._from(prop).get_boolean())
+        except Exception:
+            return None
+
     async def poll_bluetooth(self):
         try:
             import ctypes
@@ -87,63 +116,125 @@ class BluetoothModule(BaseModule):
             from winsdk.windows.devices.bluetooth import BluetoothDevice, BluetoothLEDevice, BluetoothConnectionStatus
         except ImportError:
             return
-            
-        aqs_classic = (
-            'System.Devices.DevObjectType:=5 '
-            'AND System.Devices.Aep.ProtocolId:="{E0CBF06C-CD8B-4647-BB8A-263B43F0F974}" '
-            'AND System.Devices.Aep.IsConnected:=System.StructuredQueryType.Boolean#True'
-        )
-        aqs_ble = (
-            'System.Devices.DevObjectType:=5 '
-            'AND System.Devices.Aep.ProtocolId:="{BB7BB05E-5972-42B5-94FC-76EAA7084D49}" '
-            'AND System.Devices.Aep.IsConnected:=System.StructuredQueryType.Boolean#True'
-        )
 
-        import time
-        while self._running:
+        loop = asyncio.get_running_loop()
+        wake_event = asyncio.Event()
+        self._loop = loop
+        self._wake_event = wake_event
+
+        def _wake(*_args):
             try:
-                radios = await Radio.get_radios_async()
-                bt_radio = next((r for r in radios if r.kind == RadioKind.BLUETOOTH), None)
-                if bt_radio:
-                    real_on = (bt_radio.state == RadioState.ON)
-                    if time.time() - getattr(self, 'last_toggle_time', 0) > 2.0:
-                        self.is_on = real_on
+                loop.call_soon_threadsafe(wake_event.set)
+            except Exception:
+                pass
 
-                if not self.is_on:
-                    self.connected = False
-                    self.device_name = "Off"
-                else:
-                    connected_names = []
-                    seen = set()
-                    for sel, cls in ((aqs_classic, BluetoothDevice), (aqs_ble, BluetoothLEDevice)):
-                        try:
-                            devs = await DeviceInformation.find_all_async(sel, [])
+        # Official WinRT selectors include IssueInquiry:=False so enumeration completes in ~15ms instead of 60s
+        sel_classic_conn = BluetoothDevice.get_device_selector_from_connection_status(True)
+        sel_ble_conn = BluetoothLEDevice.get_device_selector_from_connection_status(True)
+        sel_classic_paired = BluetoothDevice.get_device_selector_from_pairing_state(True)
+        sel_ble_paired = BluetoothLEDevice.get_device_selector_from_pairing_state(True)
+        props = ["System.Devices.Aep.IsConnected"]
+
+        watchers = []
+        for sel in (sel_classic_conn, sel_ble_conn, sel_classic_paired, sel_ble_paired):
+            try:
+                w = DeviceInformation.create_watcher(sel, props)
+                w.add_added(_wake)
+                w.add_updated(_wake)
+                w.add_removed(_wake)
+                w.start()
+                watchers.append(w)
+            except Exception as exc:
+                LOGGER.debug("Bluetooth watcher setup error: %s", exc)
+
+        subscribed_radio = None
+        radio_token = None
+
+        try:
+            while self._running:
+                wake_event.clear()
+                try:
+                    radios = await asyncio.wait_for(Radio.get_radios_async(), timeout=2.0)
+                    bt_radio = next((r for r in radios if r.kind == RadioKind.BLUETOOTH), None)
+                    if bt_radio:
+                        if subscribed_radio is not bt_radio:
+                            if subscribed_radio is not None and radio_token is not None:
+                                try:
+                                    subscribed_radio.remove_state_changed(radio_token)
+                                except Exception:
+                                    pass
+                            try:
+                                radio_token = bt_radio.add_state_changed(_wake)
+                                subscribed_radio = bt_radio
+                            except Exception:
+                                subscribed_radio = None
+                                radio_token = None
+
+                        real_on = (bt_radio.state == RadioState.ON)
+                        if time.time() - getattr(self, "last_toggle_time", 0.0) > 2.0:
+                            self.is_on = real_on
+
+                    if not self.is_on:
+                        self.connected = False
+                        self.device_name = "Off"
+                    else:
+                        results = await asyncio.gather(
+                            asyncio.wait_for(DeviceInformation.find_all_async(sel_classic_conn, props), timeout=2.5),
+                            asyncio.wait_for(DeviceInformation.find_all_async(sel_ble_conn, props), timeout=2.5),
+                            return_exceptions=True,
+                        )
+
+                        connected_names = []
+                        seen = set()
+                        for devs, cls in zip(results, (BluetoothDevice, BluetoothLEDevice)):
+                            if isinstance(devs, Exception) or devs is None:
+                                continue
                             for d in devs:
                                 name = (d.name or "").strip()
                                 if not name or name in seen:
                                     continue
-                                try:
-                                    bt_obj = await cls.from_id_async(d.id)
-                                    if bt_obj and bt_obj.connection_status == BluetoothConnectionStatus.CONNECTED:
-                                        seen.add(name)
-                                        connected_names.append(name)
-                                except Exception:
-                                    pass
-                        except Exception:
-                            pass
+                                is_conn = self._is_aep_connected(d)
+                                if is_conn is False:
+                                    continue
+                                if is_conn is None:
+                                    try:
+                                        bt_obj = await asyncio.wait_for(cls.from_id_async(d.id), timeout=1.5)
+                                        if not bt_obj or bt_obj.connection_status != BluetoothConnectionStatus.CONNECTED:
+                                            continue
+                                    except Exception:
+                                        continue
+                                seen.add(name)
+                                connected_names.append(name)
 
-                    if connected_names:
-                        self.connected = True
-                        if len(connected_names) == 1:
-                            self.device_name = connected_names[0]
+                        if connected_names:
+                            self.connected = True
+                            if len(connected_names) == 1:
+                                self.device_name = connected_names[0]
+                            else:
+                                self.device_name = f"{connected_names[0]} (+{len(connected_names) - 1})"
                         else:
-                            self.device_name = f"{connected_names[0]} (+{len(connected_names) - 1})"
-                    else:
-                        self.connected = False
-                        self.device_name = "Not Connected"
-            except Exception:
-                pass
-            await asyncio.sleep(2)
+                            self.connected = False
+                            self.device_name = "Not Connected"
+                except Exception as exc:
+                    LOGGER.debug("Bluetooth poll error: %s", exc)
+
+                try:
+                    await asyncio.wait_for(wake_event.wait(), timeout=1.0)
+                except asyncio.TimeoutError:
+                    pass
+        finally:
+            if subscribed_radio is not None and radio_token is not None:
+                try:
+                    subscribed_radio.remove_state_changed(radio_token)
+                except Exception:
+                    pass
+            for w in watchers:
+                try:
+                    w.stop()
+                except Exception:
+                    pass
+            self._loop = None
+            self._wake_event = None
             
     def on_mouse_press(self, x, y, state):
         if state == "mini_player":
@@ -153,7 +244,6 @@ class BluetoothModule(BaseModule):
             icon_cy = h * (0.38 if self.is_on else 0.50)
             button_rect = QRect((w - 80) // 2, max(6, int(icon_cy) - 40), 80, 80)
             if button_rect.contains(int(x), int(y)):
-                import time
                 self.is_on = not self.is_on
                 self.last_toggle_time = time.time()
                 threading.Thread(target=self.toggle_bluetooth_sync, daemon=True).start()
@@ -175,8 +265,9 @@ class BluetoothModule(BaseModule):
                 if r.kind == RadioKind.BLUETOOTH:
                     state = RadioState.OFF if r.state == RadioState.ON else RadioState.ON
                     await r.set_state_async(state)
-        except Exception:
-            pass
+            self._trigger_wake()
+        except Exception as exc:
+            LOGGER.debug("Bluetooth toggle error: %s", exc)
 
     def draw_thick_bluetooth(self, painter: QPainter, center_x: float, center_y: float, size: float, glow_intensity: float):
         # pyrefly: ignore [missing-import]
