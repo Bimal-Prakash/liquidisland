@@ -400,9 +400,8 @@ class IsleGlass(QWidget):
 
     def update_system_accent_color(self):
         try:
-            registry = winreg.ConnectRegistry(None, winreg.HKEY_CURRENT_USER)
-            key = winreg.OpenKey(registry, r"Software\Microsoft\Windows\DWM")
-            value, _ = winreg.QueryValueEx(key, "ColorizationColor")
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\DWM") as key:
+                value, _ = winreg.QueryValueEx(key, "ColorizationColor")
             r = (value >> 16) & 0xFF
             g = (value >> 8) & 0xFF
             b = value & 0xFF
@@ -1067,18 +1066,25 @@ class IsleGlass(QWidget):
                                      QMessageBox.StandardButton.No)
         if reply == QMessageBox.StandardButton.Yes:
             try:
-                key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_SET_VALUE)
-                winreg.DeleteValue(key, "IsleGlass")
-                winreg.CloseKey(key)
-            except Exception: pass
-            
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_SET_VALUE) as key:
+                    winreg.DeleteValue(key, "IsleGlass")
+            except Exception:
+                pass
+
             try:
                 winreg.DeleteKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall\IsleGlass")
-            except Exception: pass
+            except Exception:
+                pass
 
-            install_dir = os.path.join(os.getenv('APPDATA'), 'IsleGlass')
-            if os.path.exists(install_dir):
-                subprocess.Popen(f'ping 127.0.0.1 -n 3 > nul & rmdir /s /q "{install_dir}"', shell=True)
+            appdata = os.getenv('APPDATA')
+            if appdata:
+                install_dir = os.path.normpath(os.path.join(appdata, 'IsleGlass'))
+                expected_dir = os.path.normpath(os.path.abspath(os.path.join(appdata, 'IsleGlass')))
+                if os.path.normcase(os.path.abspath(install_dir)) == os.path.normcase(expected_dir) and os.path.exists(install_dir):
+                    subprocess.Popen(
+                        ["cmd.exe", "/c", f'ping 127.0.0.1 -n 3 > nul & rmdir /s /q "{install_dir}"'],
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+                    )
                 
             QMessageBox.information(self, "Uninstalled", "IsleGlass has been uninstalled successfully.")
             self.quit_app()

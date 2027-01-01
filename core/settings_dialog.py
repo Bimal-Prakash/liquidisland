@@ -395,7 +395,10 @@ class IsleGlassSettingsDialog(QDialog):
 
         def _worker():
             from core.updater import download_and_install_exe
-            ok, msg = download_and_install_exe(info.download_url)
+            ok, msg = download_and_install_exe(
+                info.download_url,
+                sha256_url=getattr(info, "sha256_url", ""),
+            )
             self._install_result_signal.emit(ok, msg)
 
         threading.Thread(target=_worker, name="isleglass-ui-update-install", daemon=True).start()
