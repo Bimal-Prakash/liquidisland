@@ -300,7 +300,7 @@ class _ShareSession:
         owner.setWindowTitle("IsleGlass Share")
         owner.setWindowOpacity(0.01)
         if self.anchor_widget is not None:
-            geo = self.anchor_widget.geometry()
+            geo = self.anchor_widget.visible_geometry()
             owner.setGeometry(geo.center().x(), geo.bottom() + 340, 2, 2)
         else:
             owner.setGeometry(960, 480, 2, 2)
@@ -450,7 +450,7 @@ class _ShareSession:
 
             scr = self.anchor_widget.screen() or QApplication.primaryScreen()
             dpr = float(scr.devicePixelRatio()) if scr else 1.0
-            geo = self.anchor_widget.geometry()
+            geo = self.anchor_widget.visible_geometry()
             avail = scr.availableGeometry() if scr else geo
 
             # Convert logical Qt coords to physical Win32 pixels

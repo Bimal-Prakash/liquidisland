@@ -347,6 +347,67 @@ class IslandAndModuleTests(unittest.TestCase):
         self.assertIn("tick:BrokenModule", island._logged_ui_errors)
         self.assertIn("paint:BrokenModule", island._logged_ui_errors)
 
+    def _make_island_with_two_modules(self):
+        island = self._make_island()
+        for cls in (TimeModule, ControlModule):
+            with patch.object(cls, "on_start", return_value=None):
+                island.register_module(cls)
+        island.active_module = island.get_active_module()
+        return island
+
+    @staticmethod
+    def _settle(island, seconds: float = 1.0, frame: float = 1 / 240):
+        island._last_frame_t = 0.0
+        for i in range(1, int(seconds / frame) + 1):
+            island._advance_shape(i * frame)
+
+    def test_expand_and_collapse_reach_exact_shape_without_resizing_window(self):
+        island = self._make_island_with_two_modules()
+        window = island.size()
+
+        island.animate_state_change("mini_player")
+        self._settle(island)
+        rect = island._shape_rect()
+        self.assertEqual((rect.width(), rect.height(), rect.top()), (412 + 28, 142, 0))
+        self.assertEqual(island._notch.value, 1.0)
+
+        island.animate_state_change("idle")
+        self._settle(island)
+        rect = island._shape_rect()
+        self.assertEqual((rect.width(), rect.height(), rect.top()), (124, 36, island.y_pos))
+        self.assertEqual(island._notch.value, 0.0)
+        self.assertEqual(island.size(), window)
+
+    def test_motion_is_the_same_at_any_refresh_rate(self):
+        widths = []
+        for rate in (60, 240):
+            island = self._make_island_with_two_modules()
+            island.animate_state_change("idle")
+            self._settle(island)
+            island.animate_state_change("mini_player")
+            self._settle(island, seconds=0.1, frame=1 / rate)
+            widths.append(island._shape_w.value)
+        self.assertAlmostEqual(widths[0], widths[1], delta=0.5)
+
+    def test_reversing_mid_animation_keeps_position_and_velocity(self):
+        island = self._make_island_with_two_modules()
+        island.animate_state_change("mini_player")
+        self._settle(island, seconds=0.05)
+        before = (island._shape_w.value, island._shape_w.velocity)
+        island.animate_state_change("idle")
+        self.assertEqual((island._shape_w.value, island._shape_w.velocity), before)
+        self.assertGreater(before[1], 0.0)
+
+    def test_scrolling_cross_fades_between_modules(self):
+        island = self._make_island_with_two_modules()
+        island.animate_state_change("mini_player")
+        island._prev_layer = None
+        island.current_slot = 1
+        island.active_module = island.get_active_module()
+        island.animate_state_change("mini_player")
+        self.assertIsInstance(island._layer[0], ControlModule)
+        self.assertIsInstance(island._prev_layer[0], TimeModule)
+
 
 if __name__ == "__main__":
     unittest.main()

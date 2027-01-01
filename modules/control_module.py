@@ -547,9 +547,7 @@ class ControlModule(BaseModule):
     def on_mouse_press(self, x, y, state):
         if state != "mini_player":
             return
-        ear_off = int(round(14.0 * max(0.0, float(getattr(self.island, '_notch_t', 0.0)))))
-        content_w = max(120, self.island.width() - ear_off * 2)
-        v_rect, b_rect = self._compute_rects(content_w, self.island.height())
+        v_rect, b_rect = self._compute_rects(self.island.content_width(), self.island.content_height())
         self.vol_rect = v_rect
         self.bright_rect = b_rect
 
@@ -684,7 +682,7 @@ class ControlModule(BaseModule):
             painter.save()
             clip_path = QPainterPath()
             clip_path.addRoundedRect(ir, inner_rad, inner_rad)
-            painter.setClipPath(clip_path)
+            painter.setClipPath(clip_path, Qt.ClipOperation.IntersectClip)
 
             glow_radius = ir.height() * 1.5
             glow_center = QPointF(ir.right() - glow_radius * 0.4, ir.center().y())
@@ -706,7 +704,7 @@ class ControlModule(BaseModule):
         painter.save()
         gloss_path = QPainterPath()
         gloss_path.addRoundedRect(r, rad, rad)
-        painter.setClipPath(gloss_path)
+        painter.setClipPath(gloss_path, Qt.ClipOperation.IntersectClip)
 
         gloss_h = r.height() * 0.4
         gloss_rect = QRectF(r.left(), r.top(), r.width(), gloss_h)

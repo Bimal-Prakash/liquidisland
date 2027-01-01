@@ -109,9 +109,8 @@ class WifiModule(BaseModule):
             
     def on_mouse_press(self, x, y, state):
         if state == "mini_player":
-            ear_off = int(round(14.0 * max(0.0, float(getattr(self.island, '_notch_t', 0.0)))))
-            w = max(120, (self.island.width() - ear_off * 2) if hasattr(self.island, 'width') else 412)
-            h = self.island.height() if hasattr(self.island, 'height') else 142
+            w = self.island.content_width()
+            h = self.island.content_height()
             button_rect = QRect((w - 80) // 2, max(10, int(h * 0.38) - 40), 80, 80)
             if button_rect.contains(int(x), int(y)):
                 import time

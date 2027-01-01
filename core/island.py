@@ -1,4 +1,5 @@
 import logging
+import math
 import os
 import sys
 import time
@@ -9,11 +10,47 @@ from typing import List, Optional
 # pyrefly: ignore [missing-import]
 from PySide6.QtWidgets import QApplication, QWidget
 # pyrefly: ignore [missing-import]
-from PySide6.QtCore import Qt, QTimer, Signal, QPropertyAnimation, QVariantAnimation, QRect, QRectF, QPoint, QEasingCurve
+from PySide6.QtCore import Qt, QTimer, Signal, QRect, QRectF, QPointF
 # pyrefly: ignore [missing-import]
-from PySide6.QtGui import QPainter, QColor, QPen, QBrush, QLinearGradient, QCursor, QPainterPath
+from PySide6.QtGui import QImage, QPainter, QColor, QPen, QBrush, QLinearGradient, QCursor, QPainterPath, QPixmap
 
 LOGGER = logging.getLogger("isleglass.island")
+
+# The window never resizes while animating: resizing a translucent window every frame
+# stutters on Windows. Only the painted shape moves inside this fixed canvas, and Windows
+# passes clicks through the fully transparent pixels around it.
+CANVAS_SIZE = (580, 280)
+EAR = 14.0             # Concave shoulder width of the merged (Mac notch) shape
+TICK_S = 0.016         # Module logic rate; animation frames follow the display instead
+SNAPSHOT_S = 0.033     # How often moving content is repainted
+FADE_S = 0.20          # Cross-fade between two contents
+SWITCH_SLIDE = 32.0    # Sideways travel when scrolling between modules
+LEAVE_DELAY_MS = 140   # Forgive a cursor that briefly slips off the panel
+
+
+class Spring:
+    """Damped spring with an exact solution per step, so frame rate does not change the motion."""
+
+    def __init__(self, value: float, rest_eps: float):
+        self.value = self.target = float(value)
+        self.velocity = 0.0
+        self.rest_eps = rest_eps
+
+    @property
+    def moving(self) -> bool:
+        return self.value != self.target or self.velocity != 0.0
+
+    def step(self, dt: float, omega: float, zeta: float):
+        if not self.moving:
+            return
+        d, v = self.value - self.target, self.velocity
+        wd = omega * math.sqrt(1.0 - zeta * zeta)
+        decay, c, s = math.exp(-zeta * omega * dt), math.cos(wd * dt), math.sin(wd * dt)
+        self.value = self.target + decay * (d * c + (v + zeta * omega * d) / wd * s)
+        self.velocity = decay * (v * c - (zeta * omega * v + omega * omega * d) / wd * s)
+        if abs(self.value - self.target) < self.rest_eps and abs(self.velocity) < self.rest_eps * 20:
+            self.value, self.velocity = self.target, 0.0
+
 
 def _as_bool(val, default=False):
     if isinstance(val, bool):
@@ -42,7 +79,6 @@ class IsleGlass(QWidget):
         self.setAcceptDrops(True)
         
         self.current_state = "idle"
-        self.height_ = 36
         
         self.modules = []
         self.cycle_list = [None]
@@ -69,8 +105,21 @@ class IsleGlass(QWidget):
         self._share_ui_open = False
         self._pinned_expanded = False
         self._hard_locked = False
-        self._notch_t = 0.0
-        self._notch_anim = None
+
+        # Visible shape: width, height, top offset, and 0 (floating pill) to 1 (merged notch)
+        self._shape_w = Spring(138, 0.1)
+        self._shape_h = Spring(36, 0.1)
+        self._shape_y = Spring(self.y_pos, 0.1)
+        self._notch = Spring(0.0, 0.002)
+        self._last_frame_t = 0.0
+        self._last_tick_t = 0.0
+
+        # Painted content as (module, is_idle, size), and the one fading out beneath it
+        self._layer = None
+        self._prev_layer = None
+        self._snapshots = {}
+        self._fade_start = 0.0
+        self._slide_dir = 0
         self.latest_update_info = None
         
         # Initial geometry & monitor tracking
@@ -85,14 +134,21 @@ class IsleGlass(QWidget):
             primary_screen.logicalDotsPerInchChanged.connect(self.reposition_to_top_center)
         screen_geo = self._get_target_screen_geometry()
         self.center_x = screen_geo.left() + (screen_geo.width() // 2)
-        self.setGeometry(self.center_x - 69, screen_geo.top() + self.y_pos, 138, self.height_)
+        self.resize(*CANVAS_SIZE)
+        self._place_canvas()
 
         # Animation state
         self.anim_step = 0
         self._logged_ui_errors: set[str] = set()
         self.timer = QTimer(self)
-        self.timer.timeout.connect(self.update_animation)
+        self.timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self.timer.timeout.connect(self._on_frame)
         self.timer.start(16)
+
+        self.leave_timer = QTimer(self)
+        self.leave_timer.setSingleShot(True)
+        self.leave_timer.setInterval(LEAVE_DELAY_MS)
+        self.leave_timer.timeout.connect(self._on_leave_timeout)
         
         self.state_changed_signal.connect(self.animate_state_change)
         self.popup_requested_signal.connect(self.show_module_popup)
@@ -409,6 +465,77 @@ class IsleGlass(QWidget):
         except Exception:
             pass
 
+    def _is_animating(self) -> bool:
+        return self._prev_layer is not None or any(
+            s.moving for s in (self._shape_w, self._shape_h, self._shape_y, self._notch)
+        )
+
+    def _frame_interval(self) -> int:
+        scr = self.screen() or QApplication.primaryScreen()
+        rate = scr.refreshRate() if scr else 60.0
+        return max(4, min(16, int(1000.0 / max(rate, 1.0))))
+
+    def _on_frame(self):
+        """Runs at the display's refresh rate while animating and at the tick rate otherwise."""
+        now = time.perf_counter()
+        if self._is_animating():
+            self._advance_shape(now)
+            if now - self._last_tick_t >= TICK_S - 0.001:
+                self._last_tick_t = now
+                self.update_animation()
+            self.repaint()  # update() would wait for Qt's own timer and drop frames
+        else:
+            self._last_tick_t = now
+            self._snapshots.clear()
+            self.update_animation()
+            if self.current_state == "idle" and self.active_module and self.anim_step % 60 == 0:
+                self._warm_up([self.active_module])  # New track or lyric since the last opening
+        interval = self._frame_interval() if self._is_animating() else 16
+        if self.timer.interval() != interval:
+            self.timer.setInterval(interval)
+
+    def _advance_shape(self, now: float):
+        dt = max(0.0, min(0.032, now - self._last_frame_t))
+        self._last_frame_t = now
+        # A touch of overshoot when opening; closing settles without any
+        omega, zeta = (21.0, 0.80) if self.current_state == "mini_player" else (23.0, 0.97)
+        for spring in (self._shape_w, self._shape_h):
+            spring.step(dt, omega, zeta)
+        for spring in (self._shape_y, self._notch):
+            spring.step(dt, omega, 0.97)
+
+    def _warm_up(self, modules):
+        """Paint off screen so loading fonts, glyphs and artwork never stalls an opening."""
+        for mod in modules:
+            try:
+                w, h = mod.get_expanded_size()
+                image = QImage(w, h, QImage.Format.Format_ARGB32_Premultiplied)
+                painter = QPainter(image)
+                try:
+                    mod.paint_expanded(painter, QRect(0, 0, w, h), self.anim_step)
+                finally:
+                    painter.end()
+            except Exception as exc:
+                LOGGER.debug("Warm-up paint failed in %s: %s", mod.__class__.__name__, exc)
+
+    def _shape_rect(self) -> QRectF:
+        """The visible island, in window coordinates."""
+        w = self._shape_w.value
+        return QRectF((self.width() - w) / 2.0, max(0.0, self._shape_y.value), w, self._shape_h.value)
+
+    def visible_geometry(self) -> QRect:
+        """Screen rectangle of the open or resting island, for placing other windows next to it."""
+        w, h = int(self._shape_w.target), int(self._shape_h.target)
+        return QRect(self.center_x - w // 2, self.y() + int(self._shape_y.target), w, h)
+
+    def _shape_contains_cursor(self) -> bool:
+        return self._shape_rect().contains(QPointF(self.mapFromGlobal(QCursor.pos())))
+
+    def _place_canvas(self):
+        screen = self._get_target_screen_geometry()
+        self.center_x = screen.left() + (screen.width() // 2)
+        self.move(self.center_x - self.width() // 2, screen.top())
+
     def update_animation(self):
         self.anim_step += 1
         
@@ -435,8 +562,7 @@ class IsleGlass(QWidget):
             new_active = self.get_active_module()
             if new_active != self.active_module:
                 self.active_module = new_active
-                if not (hasattr(self, 'geom_anim') and self.geom_anim.state() == QPropertyAnimation.State.Running):
-                    self.animate_state_change(self.current_state)
+                self.animate_state_change(self.current_state)
             
         for mod in self.modules:
             if self.is_module_enabled(mod) and hasattr(mod, 'on_tick'):
@@ -458,19 +584,14 @@ class IsleGlass(QWidget):
         ):
             state = ctypes.windll.user32.GetAsyncKeyState(0x01)
             if state & 0x8000:
-                cursor_pos = QCursor.pos()
-                if not self.geometry().contains(cursor_pos):
+                if not self._shape_contains_cursor():
                     self.state_changed_signal.emit("idle")
                     
         self.update()
 
     def animate_state_change(self, new_state):
-        if hasattr(self, 'geom_anim') and self.geom_anim.state() == QPropertyAnimation.State.Running:
-            self.geom_anim.stop()
-        if self._notch_anim is not None and self._notch_anim.state() == QVariantAnimation.State.Running:
-            self._notch_anim.stop()
-
         if new_state == "ready":
+            self._warm_up([m for m in self.modules if self.is_module_enabled(m)])
             def _initial_show():
                 if not (self.auto_hide_fullscreen and self._is_fullscreen_active()):
                     self.show()
@@ -500,49 +621,51 @@ class IsleGlass(QWidget):
         if not self.active_module:
             return
 
-        merge_active = (new_state == "mini_player") and getattr(self, 'merge_top_on_expand', True)
-        target_notch_t = 1.0 if merge_active else 0.0
-        ear_pad = 14 if merge_active else 0
+        self._sync_layer()
+        self._retarget_shape()
 
-        if new_state == "idle":
-            target_width, target_height = self.active_module.get_idle_size()
-        else: # mini_player
-            mod_w, target_height = self.active_module.get_expanded_size()
-            target_width = mod_w + (ear_pad * 2)
-            
-        scr = self._get_target_screen() or QApplication.primaryScreen()
-        screen_geo = scr.availableGeometry() if scr else QRect(0, 0, 1920, 1080)
-        full_geo = scr.geometry() if scr else QRect(0, 0, 1920, 1080)
-        self.center_x = full_geo.left() + (full_geo.width() // 2)
-        target_x = max(full_geo.left(), min(self.center_x - (target_width // 2), full_geo.right() - target_width + 1))
-        if merge_active:
-            target_y = full_geo.top()
-        else:
-            target_y = max(full_geo.top(), min(full_geo.top() + self.y_pos, screen_geo.bottom() - target_height + 1))
-        
-        self.geom_anim = QPropertyAnimation(self, b"geometry")
-        self.geom_anim.setDuration(250)
-        self.geom_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self.geom_anim.setStartValue(self.geometry())
-        self.geom_anim.setEndValue(QRect(target_x, target_y, target_width, target_height))
-        self.geom_anim.start()
+    def _sync_layer(self):
+        """Make the painted content follow the active module and state, fading out what it replaces."""
+        mod = self.active_module
+        if mod is None:
+            return
+        is_idle = self.current_state == "idle"
+        size = mod.get_idle_size() if is_idle else mod.get_expanded_size()
+        if self._layer is not None and self._layer[:2] != (mod, is_idle):
+            self._prev_layer = self._layer
+            self._fade_start = time.perf_counter()
+            if is_idle or self._layer[1]:
+                self._slide_dir = 0  # Only module switches slide
+        self._layer = (mod, is_idle, size)
 
-        self._notch_anim = QVariantAnimation(self)
-        self._notch_anim.setDuration(250)
-        self._notch_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._notch_anim.setStartValue(float(self._notch_t))
-        self._notch_anim.setEndValue(float(target_notch_t))
-        self._notch_anim.valueChanged.connect(lambda v: setattr(self, '_notch_t', float(v)))
-        self._notch_anim.start()
+    def _retarget_shape(self):
+        if self._layer is None:
+            return
+        _mod, is_idle, (width, height) = self._layer
+        merged = not is_idle and self.merge_top_on_expand
+        if merged:
+            width += int(EAR * 2)
+        # Leave room for the overshoot and the largest top offset
+        need_w, need_h = int(width * 1.06), int(height * 1.06) + self.y_pos
+        if need_w > self.width() or need_h > self.height():
+            self.resize(max(need_w, self.width()), max(need_h, self.height()))
+            self._place_canvas()
+        if not self._is_animating():
+            self._last_frame_t = time.perf_counter()
+        self._shape_w.target = float(width)
+        self._shape_h.target = float(height)
+        self._shape_y.target = 0.0 if merged else float(self.y_pos)
+        self._notch.target = 1.0 if merged else 0.0
+        if self._is_animating():
+            self.timer.setInterval(self._frame_interval())
+        self.update()
 
-    def _get_corner_radius(self, rect: QRect) -> float:
-        max_r = min(rect.width(), rect.height()) / 2.0
-        if self.current_state == "idle":
-            return max_r
-        # True Dynamic Island rounded-rectangle radius (never a giant oval pill when expanded)
-        if getattr(self.active_module, 'lyrics_stage', False):
-            return min(max_r, 30.0)
-        return min(max_r, 28.0)
+    def content_width(self) -> int:
+        """Width the active module is laid out in, excluding the shoulders."""
+        return self._layer[2][0] if self._layer else int(self._shape_w.target)
+
+    def content_height(self) -> int:
+        return self._layer[2][1] if self._layer else int(self._shape_h.target)
 
     def set_appearance_mode(self, mode: str):
         mode = "black" if str(mode).lower() == "black" else "glass"
@@ -553,165 +676,194 @@ class IsleGlass(QWidget):
         self.update()
 
     @staticmethod
-    def _build_mac_notch_paths(rect_f: QRectF, ear_r: float, bottom_r: float) -> tuple[QPainterPath, QPainterPath]:
-        """Build MacBook-style notch fill path (top flush at y=0 with concave ears) and open rim path."""
-        w = rect_f.width()
-        h = rect_f.height()
-        ear = max(2.0, min(ear_r, (w - 20.0) / 2.0, h * 0.35))
-        br = max(2.0, min(bottom_r, (w - ear * 2.0) / 2.0, h - ear - 2.0))
+    def _build_island_path(w: float, h: float, ear: float, top_r: float, bottom_r: float, inset: float = 0.0) -> QPainterPath:
+        """Outline of the island. With `ear` it flares into the screen edge; otherwise the top corners are round.
+
+        The path is left open along the top edge when it flares, so a stroke shows no seam there.
+        """
         k = 0.55228  # cubic Bezier circular arc approximation
-
-        fill = QPainterPath()
-        fill.moveTo(0.0, 0.0)
-        fill.cubicTo(ear * 0.58, 0.0, ear, ear * 0.42, ear, ear)
-        fill.lineTo(ear, h - br)
-        fill.cubicTo(ear, h - br * (1.0 - k), ear + br * (1.0 - k), h, ear + br, h)
-        fill.lineTo(w - ear - br, h)
-        fill.cubicTo(w - ear - br * (1.0 - k), h, w - ear, h - br * (1.0 - k), w - ear, h - br)
-        fill.lineTo(w - ear, ear)
-        fill.cubicTo(w - ear, ear * 0.42, w - ear * 0.58, 0.0, w, 0.0)
-        fill.closeSubpath()
-
-        # Open rim stroke (no line across top edge y=0 so it merges cleanly into display top)
-        ins = 0.75
-        hb = h - ins
-        br_i = max(1.5, br - ins)
-        rim = QPainterPath()
-        rim.moveTo(0.5, ins)
-        rim.cubicTo(ear * 0.58, ins, ear + ins, ear * 0.42, ear + ins, ear)
-        rim.lineTo(ear + ins, hb - br_i)
-        rim.cubicTo(ear + ins, hb - br_i * (1.0 - k), ear + ins + br_i * (1.0 - k), hb, ear + ins + br_i, hb)
-        rim.lineTo(w - ear - ins - br_i, hb)
-        rim.cubicTo(w - ear - ins - br_i * (1.0 - k), hb, w - ear - ins, hb - br_i * (1.0 - k), w - ear - ins, hb - br_i)
-        rim.lineTo(w - ear - ins, ear)
-        rim.cubicTo(w - ear - ins, ear * 0.42, w - ear * 0.58, ins, w - 0.5, ins)
-        return fill, rim
+        left, right, bottom = ear + inset, w - ear - inset, h - inset
+        br = max(0.0, bottom_r - inset)
+        path = QPainterPath()
+        if ear > 0.0:
+            path.moveTo(0.0, 0.0)
+            path.cubicTo(ear * 0.58, 0.0, left, ear * 0.42, left, ear)
+        else:
+            tr = max(0.0, top_r - inset)
+            path.moveTo(left + tr, inset)
+            path.cubicTo(left + tr * (1.0 - k), inset, left, inset + tr * (1.0 - k), left, inset + tr)
+        path.lineTo(left, bottom - br)
+        path.cubicTo(left, bottom - br * (1.0 - k), left + br * (1.0 - k), bottom, left + br, bottom)
+        path.lineTo(right - br, bottom)
+        path.cubicTo(right - br * (1.0 - k), bottom, right, bottom - br * (1.0 - k), right, bottom - br)
+        if ear > 0.0:
+            path.lineTo(right, ear)
+            path.cubicTo(right, ear * 0.42, w - ear * 0.58, 0.0, w, 0.0)
+        else:
+            path.lineTo(right, inset + tr)
+            path.cubicTo(right, inset + tr * (1.0 - k), right - tr * (1.0 - k), inset, right - tr, inset)
+            path.closeSubpath()
+        return path
 
     def paintEvent(self, event):
+        if self.active_module is not None:
+            is_idle = self.current_state == "idle"
+            if self._layer is None or self._layer[:2] != (self.active_module, is_idle):
+                self._sync_layer()
+                self._retarget_shape()
+
+        blend = 1.0
+        if self._prev_layer is not None:
+            t = (time.perf_counter() - self._fade_start) / FADE_S
+            if t >= 1.0:
+                self._prev_layer = None
+                self._slide_dir = 0
+            else:
+                blend = 1.0 - (1.0 - max(0.0, t)) ** 3
+
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        rect = self.rect()
-        radius = self._get_corner_radius(rect)
-        rect_f = QRectF(rect)
-        notch_t = max(0.0, min(1.0, float(getattr(self, '_notch_t', 0.0))))
-        use_notch = notch_t > 0.02
-        ear = 14.0 * notch_t
-        if use_notch:
-            fill_path, rim_path = self._build_mac_notch_paths(rect_f, ear, radius)
-        else:
-            fill_path = QPainterPath()
-            fill_path.addRoundedRect(rect_f, radius, radius)
-            rim_path = None
-        
-        if getattr(self, 'appearance_mode', 'glass') == "black":
+        shape = self._shape_rect()
+        w, h = shape.width(), shape.height()
+        painter.translate(shape.topLeft())
+
+        # First half of the morph squares off the top corners, second half grows the shoulders
+        notch_t = max(0.0, min(1.0, self._notch.value))
+        pill = max(0.0, 1.0 - notch_t * 2.0)
+        ear = min(EAR * max(0.0, notch_t * 2.0 - 1.0), h * 0.35)
+        radius = min(w / 2.0, h / 2.0, 28.0)
+
+        def outline(inset: float) -> QPainterPath:
+            return self._build_island_path(w, h, ear, radius * pill, radius, inset)
+
+        def mix(merged: float, floating: float) -> int:
+            return int(round(merged + (floating - merged) * pill))
+
+        fill_path = outline(0.0)
+        painter.setPen(Qt.PenStyle.NoPen)
+        if self.appearance_mode == "black":
             # Sleek OLED Black Dynamic Island / Mac Notch
-            bg_gradient = QLinearGradient(0, 0, 0, rect.height())
-            bg_gradient.setColorAt(0.0, QColor(4, 4, 6, 255) if use_notch else QColor(14, 14, 18, 255))
+            bg_gradient = QLinearGradient(0, 0, 0, h)
+            bg_gradient.setColorAt(0.0, QColor(mix(4, 14), mix(4, 14), mix(6, 18), 255))
             bg_gradient.setColorAt(0.35, QColor(5, 5, 8, 255))
             bg_gradient.setColorAt(1.0, QColor(2, 2, 4, 255))
-            painter.setBrush(QBrush(bg_gradient))
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.drawPath(fill_path)
+            painter.fillPath(fill_path, QBrush(bg_gradient))
 
             # Subtle hairline border (fades out at y=0 in Mac notch mode; softly echoes media album accent when playing)
-            rim_base = QColor(255, 255, 255)
+            rim = (255, 255, 255)
             mod = self.active_module
             if mod is not None and mod.__class__.__name__ == "MediaModule" and self.current_state == "mini_player":
-                m_acc = mod.get_accent_color() if hasattr(mod, 'get_accent_color') else None
-                if isinstance(m_acc, QColor) and m_acc.isValid():
-                    rim_base = QColor(
-                        int(round(255 * 0.62 + m_acc.red() * 0.38)),
-                        int(round(255 * 0.62 + m_acc.green() * 0.38)),
-                        int(round(255 * 0.62 + m_acc.blue() * 0.38)),
-                    )
-
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            if use_notch and rim_path is not None:
-                rim_grad = QLinearGradient(0, 0, 0, rect.height())
-                rim_grad.setColorAt(0.0, QColor(rim_base.red(), rim_base.green(), rim_base.blue(), 0))
-                rim_grad.setColorAt(0.14, QColor(rim_base.red(), rim_base.green(), rim_base.blue(), 38))
-                rim_grad.setColorAt(1.0, QColor(rim_base.red(), rim_base.green(), rim_base.blue(), 48))
-                painter.setPen(QPen(QBrush(rim_grad), 1.0))
-                painter.drawPath(rim_path)
-            else:
-                painter.setPen(QPen(QColor(rim_base.red(), rim_base.green(), rim_base.blue(), 44), 1.0))
-                painter.drawRoundedRect(rect_f.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
+                acc = mod.get_accent_color()
+                if isinstance(acc, QColor) and acc.isValid():
+                    amount = 0.38 * blend
+                    rim = tuple(int(round(255 * (1.0 - amount) + c * amount)) for c in (acc.red(), acc.green(), acc.blue()))
+            rim_grad = QLinearGradient(0, 0, 0, h)
+            rim_grad.setColorAt(0.0, QColor(*rim, mix(0, 44)))
+            rim_grad.setColorAt(0.14, QColor(*rim, mix(38, 44)))
+            rim_grad.setColorAt(1.0, QColor(*rim, mix(48, 44)))
+            painter.strokePath(outline(0.5), QPen(QBrush(rim_grad), 1.0))
         else:
             # Liquid Glass Background
-            bg_gradient = QLinearGradient(0, 0, 0, rect.height())
+            bg_gradient = QLinearGradient(0, 0, 0, h)
             bg_gradient.setColorAt(0.0, QColor(20, 20, 25, 80))
             bg_gradient.setColorAt(1.0, QColor(0, 0, 5, 140))
-            painter.setBrush(QBrush(bg_gradient))
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.drawPath(fill_path)
-            
-            gloss_gradient = QLinearGradient(0, 0, 0, rect.height())
-            gloss_gradient.setColorAt(0.0, QColor(255, 255, 255, 45 if use_notch else 90))
+            painter.fillPath(fill_path, QBrush(bg_gradient))
+
+            gloss_gradient = QLinearGradient(0, 0, 0, h)
+            gloss_gradient.setColorAt(0.0, QColor(255, 255, 255, mix(45, 90)))
             gloss_gradient.setColorAt(0.3, QColor(255, 255, 255, 15))
             gloss_gradient.setColorAt(0.4, QColor(255, 255, 255, 0))
             gloss_gradient.setColorAt(0.8, QColor(255, 255, 255, 0))
             gloss_gradient.setColorAt(1.0, QColor(255, 255, 255, 50))
-            painter.setBrush(QBrush(gloss_gradient))
-            painter.drawPath(fill_path)
-            
-            pen_gradient = QLinearGradient(0, 0, 0, rect.height())
-            pen_gradient.setColorAt(0.0, QColor(255, 255, 255, 0 if use_notch else 180))
+            painter.fillPath(fill_path, QBrush(gloss_gradient))
+
+            pen_gradient = QLinearGradient(0, 0, 0, h)
+            pen_gradient.setColorAt(0.0, QColor(255, 255, 255, mix(0, 180)))
             pen_gradient.setColorAt(0.16, QColor(255, 255, 255, 120))
             pen_gradient.setColorAt(0.5, QColor(255, 255, 255, 40))
             pen_gradient.setColorAt(1.0, QColor(255, 255, 255, 100))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.setPen(QPen(QBrush(pen_gradient), 1.5))
-            if use_notch and rim_path is not None:
-                painter.drawPath(rim_path)
-            else:
-                painter.drawRoundedRect(rect_f.adjusted(1.0, 1.0, -1.0, -1.0), radius, radius)
-        
+            painter.strokePath(outline(1.0), QPen(QBrush(pen_gradient), 1.5))
+
         painter.setClipPath(fill_path)
-
-        ear_offset = int(round(ear))
-        content_w = max(40, rect.width() - (ear_offset * 2))
-        content_rect = QRect(0, 0, content_w, rect.height())
-
-        painter.save()
-        if ear_offset:
-            painter.translate(ear_offset, 0)
-
-        if self.active_module:
-            painter.save()
-            try:
-                if self.current_state == "idle":
-                    self.active_module.paint_idle(painter, content_rect, self.anim_step)
-                else:
-                    self.active_module.paint_expanded(painter, content_rect, self.anim_step)
-            except Exception as exc:
-                err_key = f"paint:{self.active_module.__class__.__name__}"
-                if err_key not in self._logged_ui_errors:
-                    self._logged_ui_errors.add(err_key)
-                    LOGGER.exception("Module paint error in %s: %s", self.active_module.__class__.__name__, exc)
-            finally:
-                painter.restore()
+        if self._prev_layer is not None:
+            # The outgoing content leaves quickly so the two never read as a double image
+            self._paint_layer(painter, self._prev_layer, max(0.0, 1.0 - blend * 1.6), -SWITCH_SLIDE * self._slide_dir * blend)
+        if self._layer is not None:
+            self._paint_layer(painter, self._layer, blend, SWITCH_SLIDE * self._slide_dir * (1.0 - blend))
 
         # Subtle bottom-center indicator bar when double-click hard-locked (matches active module / album accent)
-        if self.current_state == "mini_player" and getattr(self, '_hard_locked', False) and rect.height() >= 64:
-            lock_col = None
-            if self.active_module and hasattr(self.active_module, 'get_accent_color'):
-                lock_col = self.active_module.get_accent_color()
+        if self.current_state == "mini_player" and self._hard_locked and h >= 64:
+            lock_col = self.active_module.get_accent_color() if self.active_module else None
             if not isinstance(lock_col, QColor) or not lock_col.isValid():
                 lock_col = QColor(232, 236, 244)
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(lock_col.red(), lock_col.green(), lock_col.blue(), 200))
             bar_w = 22.0
-            painter.drawRoundedRect(
-                QRectF((content_rect.width() - bar_w) / 2.0, rect.height() - 5.5, bar_w, 2.5),
-                1.25,
-                1.25,
-            )
+            painter.drawRoundedRect(QRectF((w - bar_w) / 2.0, h - 5.5, bar_w, 2.5), 1.25, 1.25)
 
+    def _paint_layer(self, painter: QPainter, layer, opacity: float, dx: float):
+        """Paint a module centred. Open panels zoom with the shape, so their edges are never cut off."""
+        if opacity <= 0.0:
+            return
+        _mod, is_idle, (layer_w, _layer_h) = layer
+        scale = 1.0
+        if not is_idle:
+            body_w = self._shape_w.value - 2.0 * EAR * self._notch.value
+            scale = max(0.1, min(1.0, body_w / layer_w))
+            if scale > 0.998:
+                scale = 1.0
+        painter.save()
+        painter.translate((self._shape_w.value - layer_w * scale) / 2.0 + dx, 0)
+        if self._is_animating():
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            painter.scale(scale, scale)
+            painter.setOpacity(opacity)
+            painter.drawPixmap(QPointF(0, 0), self._layer_snapshot(layer))
+        else:
+            self._paint_module(painter, layer)
         painter.restore()
 
-    def _content_x(self, x: float) -> float:
-        ear_offset = int(round(14.0 * max(0.0, float(getattr(self, '_notch_t', 0.0)))))
-        return x - ear_offset
+    def _layer_snapshot(self, layer) -> QPixmap:
+        """Picture of a module for the frames of an animation, where painting it anew is too slow."""
+        now = time.perf_counter()
+        cached = self._snapshots.get(layer[:2])
+        if cached is not None:
+            pixmap, taken, size = cached
+            outgoing = layer is self._prev_layer
+            if size == layer[2] and (outgoing or now - taken < SNAPSHOT_S):
+                return pixmap
+        dpr = self.devicePixelRatioF()
+        pixmap = QPixmap(math.ceil(layer[2][0] * dpr), math.ceil(layer[2][1] * dpr))
+        pixmap.setDevicePixelRatio(dpr)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        self._paint_module(painter, layer)
+        painter.end()
+        self._snapshots[layer[:2]] = (pixmap, now, layer[2])
+        return pixmap
+
+    def _paint_module(self, painter: QPainter, layer):
+        mod, is_idle, (layer_w, layer_h) = layer
+        painter.save()
+        try:
+            rect = QRect(0, 0, layer_w, layer_h)
+            if is_idle:
+                mod.paint_idle(painter, rect, self.anim_step)
+            else:
+                mod.paint_expanded(painter, rect, self.anim_step)
+        except Exception as exc:
+            err_key = f"paint:{mod.__class__.__name__}"
+            if err_key not in self._logged_ui_errors:
+                self._logged_ui_errors.add(err_key)
+                LOGGER.exception("Module paint error in %s: %s", mod.__class__.__name__, exc)
+        finally:
+            painter.restore()
+
+    def _content_pos(self, event) -> tuple[float, float]:
+        """Mouse position in the active module's own coordinates."""
+        pos = event.position()
+        return pos.x() - (self.width() - self.content_width()) / 2.0, pos.y() - self._shape_rect().top()
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.RightButton:
@@ -726,14 +878,14 @@ class IsleGlass(QWidget):
             
         if self.current_state == "mini_player":
             if self.active_module:
-                self.active_module.on_mouse_press(self._content_x(event.position().x()), event.position().y(), self.current_state)
+                self.active_module.on_mouse_press(*self._content_pos(event), self.current_state)
 
     def mouseMoveEvent(self, event):
-        if hasattr(self, 'geom_anim') and self.geom_anim.state() == QPropertyAnimation.State.Running:
+        if self._shape_w.moving or self._shape_h.moving:
             return
-                
+
         if self.active_module:
-            self.active_module.on_mouse_move(self._content_x(event.position().x()), event.position().y(), self.current_state)
+            self.active_module.on_mouse_move(*self._content_pos(event), self.current_state)
 
     def _get_shelf_module(self):
         return next(
@@ -797,6 +949,7 @@ class IsleGlass(QWidget):
 
     def enterEvent(self, event):
         super().enterEvent(event)
+        self.leave_timer.stop()
         if self.current_state == "idle":
             self.state_changed_signal.emit("mini_player")
 
@@ -813,6 +966,12 @@ class IsleGlass(QWidget):
 
     def leaveEvent(self, event):
         super().leaveEvent(event)
+        if self.current_state == "mini_player":
+            self.leave_timer.start()
+
+    def _on_leave_timeout(self):
+        if self._menu_open or self._shape_contains_cursor():
+            return
         if self.active_module:
             if (
                 self._hard_locked
@@ -827,9 +986,9 @@ class IsleGlass(QWidget):
 
     def mouseReleaseEvent(self, event):
         if self.active_module:
-            self.active_module.on_mouse_release(self._content_x(event.position().x()), event.position().y(), self.current_state)
+            self.active_module.on_mouse_release(*self._content_pos(event), self.current_state)
 
-        if not self._hard_locked and not self._pinned_expanded and not self.rect().contains(event.position().toPoint()):
+        if not self._hard_locked and not self._pinned_expanded and not self._shape_rect().contains(event.position()):
             if self.current_state == "mini_player":
                 self.state_changed_signal.emit("idle")
 
@@ -865,8 +1024,10 @@ class IsleGlass(QWidget):
         delta = event.angleDelta().y()
         if delta > 0:
             self.current_slot = (getattr(self, 'current_slot', 0) - 1) % len(self.cycle_list)
+            self._slide_dir = -1
         elif delta < 0:
             self.current_slot = (getattr(self, 'current_slot', 0) + 1) % len(self.cycle_list)
+            self._slide_dir = 1
             
         self.reset_inactivity_timer()
         self.active_module = self.get_active_module()
@@ -1030,6 +1191,8 @@ class IsleGlass(QWidget):
             menu.exec(pos)
         finally:
             self._menu_open = False
+            if self.current_state == "mini_player":
+                self.leave_timer.start()
 
     def open_settings_dialog(self):
         from core.settings_dialog import IsleGlassSettingsDialog
@@ -1048,12 +1211,8 @@ class IsleGlass(QWidget):
 
     def reposition_to_top_center(self):
         try:
-            screen = self._get_target_screen_geometry()
-            self.center_x = screen.left() + (screen.width() // 2)
-            current_w = self.width()
-            merge_active = (self.current_state == "mini_player") and getattr(self, 'merge_top_on_expand', True)
-            y_target = screen.top() if merge_active else (screen.top() + self.y_pos)
-            self.move(self.center_x - current_w // 2, y_target)
+            self._place_canvas()
+            self._retarget_shape()
         except Exception as exc:
             LOGGER.warning("Reposition failed: %s", exc)
 

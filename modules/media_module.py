@@ -36,6 +36,7 @@ class MediaModule(BaseModule):
         self.is_playing = False
         self.media_thumb_bytes = b""
         self.media_thumb_pixmap = None
+        self._thumb_cache: dict[tuple[int, int], QPixmap] = {}
         self._pending_thumb_image: QImage | None = None
         self._clear_thumb_pixmap = False
         
@@ -374,12 +375,22 @@ class MediaModule(BaseModule):
 
         return best_color
 
+    def _scaled_thumb(self, size: int) -> QPixmap:
+        """Smooth-scaled artwork, cached because it is drawn on every animation frame."""
+        key = (self.media_thumb_pixmap.cacheKey(), size)
+        if key not in self._thumb_cache:
+            self._thumb_cache = {k: v for k, v in self._thumb_cache.items() if k[0] == key[0]}
+            self._thumb_cache[key] = self.media_thumb_pixmap.scaled(
+                size, size, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation
+            )
+        return self._thumb_cache[key]
+
     def paint_idle(self, painter: QPainter, rect: QRect, anim_step: int):
         self._flush_pending_thumb()
         art_size = 24
         art_x, art_y = 7, (rect.height() - art_size) // 2
         if self.media_thumb_pixmap:
-            scaled_pix = self.media_thumb_pixmap.scaled(art_size, art_size, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
+            scaled_pix = self._scaled_thumb(art_size)
             crop_rect = QRect((scaled_pix.width() - art_size) // 2, (scaled_pix.height() - art_size) // 2, art_size, art_size)
             brush = QBrush(scaled_pix.copy(crop_rect))
             brush.setTransform(QTransform().translate(art_x, art_y))
@@ -651,7 +662,7 @@ class MediaModule(BaseModule):
         
         art_x, art_y, art_size = layout["art_x"], layout["art_y"], layout["art_size"]
         if self.media_thumb_pixmap:
-            scaled_pix = self.media_thumb_pixmap.scaled(art_size, art_size, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
+            scaled_pix = self._scaled_thumb(art_size)
             crop_rect = QRect((scaled_pix.width() - art_size) // 2, (scaled_pix.height() - art_size) // 2, art_size, art_size)
             brush = QBrush(scaled_pix.copy(crop_rect))
             brush.setTransform(QTransform().translate(art_x, art_y))
@@ -803,9 +814,8 @@ class MediaModule(BaseModule):
 
     def on_mouse_press(self, x: int, y: int, state: str):
         if state == "mini_player":
-            ear_off = int(round(14.0 * max(0.0, float(getattr(self.island, '_notch_t', 0.0)))))
-            w = max(120, self.island.width() - ear_off * 2)
-            h = self.island.height()
+            w = max(120, self.island.content_width())
+            h = self.island.content_height()
             has_inline = bool(
                 not self.lyrics_stage
                 and self.live_lyrics_enabled
@@ -937,8 +947,7 @@ class MediaModule(BaseModule):
         self._hover_pos = QPointF(float(x), float(y))
         if self.dragging_progress and state == "mini_player" and self.media_end > 0:
             line_x = 54 if self.lyrics_stage else 56
-            ear_off = int(round(14.0 * max(0.0, float(getattr(self.island, '_notch_t', 0.0)))))
-            content_w = max(120, self.island.width() - ear_off * 2)
+            content_w = max(120, self.island.content_width())
             line_w = max(80, content_w - (line_x * 2))
             click_x = x - line_x
             self.drag_pct = max(0.0, min(1.0, click_x / line_w))
