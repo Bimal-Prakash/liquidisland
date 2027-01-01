@@ -90,6 +90,24 @@ class BluetoothModule(BaseModule):
         asyncio.run(self.poll_bluetooth())
         
     @staticmethod
+    async def _await_winrt(op, timeout_s: float = 3.0):
+        """Await a WinRT IAsyncOperation with a soft timeout without cancelling it (avoids winsdk InvalidStateError)."""
+        task = asyncio.ensure_future(op)
+
+        def _consume_exc(t):
+            if not t.cancelled():
+                try:
+                    t.exception()
+                except Exception:
+                    pass
+
+        task.add_done_callback(_consume_exc)
+        done, _ = await asyncio.wait({task}, timeout=timeout_s)
+        if task in done:
+            return task.result()
+        raise TimeoutError("WinRT operation timed out")
+
+    @staticmethod
     def _is_aep_connected(dev_info) -> bool | None:
         try:
             prop = dev_info.properties.get("System.Devices.Aep.IsConnected")
@@ -136,7 +154,7 @@ class BluetoothModule(BaseModule):
         props = ["System.Devices.Aep.IsConnected"]
 
         watchers = []
-        for sel in (sel_classic_conn, sel_ble_conn, sel_classic_paired, sel_ble_paired):
+        for sel in (sel_classic_paired, sel_ble_paired):
             try:
                 w = DeviceInformation.create_watcher(sel, props)
                 w.add_added(_wake)
@@ -147,29 +165,13 @@ class BluetoothModule(BaseModule):
             except Exception as exc:
                 LOGGER.debug("Bluetooth watcher setup error: %s", exc)
 
-        subscribed_radio = None
-        radio_token = None
-
         try:
             while self._running:
                 wake_event.clear()
                 try:
-                    radios = await asyncio.wait_for(Radio.get_radios_async(), timeout=2.0)
+                    radios = await self._await_winrt(Radio.get_radios_async(), timeout_s=2.0)
                     bt_radio = next((r for r in radios if r.kind == RadioKind.BLUETOOTH), None)
                     if bt_radio:
-                        if subscribed_radio is not bt_radio:
-                            if subscribed_radio is not None and radio_token is not None:
-                                try:
-                                    subscribed_radio.remove_state_changed(radio_token)
-                                except Exception:
-                                    pass
-                            try:
-                                radio_token = bt_radio.add_state_changed(_wake)
-                                subscribed_radio = bt_radio
-                            except Exception:
-                                subscribed_radio = None
-                                radio_token = None
-
                         real_on = (bt_radio.state == RadioState.ON)
                         if time.time() - getattr(self, "last_toggle_time", 0.0) > 2.0:
                             self.is_on = real_on
@@ -179,8 +181,8 @@ class BluetoothModule(BaseModule):
                         self.device_name = "Off"
                     else:
                         results = await asyncio.gather(
-                            asyncio.wait_for(DeviceInformation.find_all_async(sel_classic_conn, props), timeout=2.5),
-                            asyncio.wait_for(DeviceInformation.find_all_async(sel_ble_conn, props), timeout=2.5),
+                            self._await_winrt(DeviceInformation.find_all_async(sel_classic_conn, props), timeout_s=2.5),
+                            self._await_winrt(DeviceInformation.find_all_async(sel_ble_conn, props), timeout_s=2.5),
                             return_exceptions=True,
                         )
 
@@ -198,7 +200,7 @@ class BluetoothModule(BaseModule):
                                     continue
                                 if is_conn is None:
                                     try:
-                                        bt_obj = await asyncio.wait_for(cls.from_id_async(d.id), timeout=1.5)
+                                        bt_obj = await self._await_winrt(cls.from_id_async(d.id), timeout_s=1.5)
                                         if not bt_obj or bt_obj.connection_status != BluetoothConnectionStatus.CONNECTED:
                                             continue
                                     except Exception:
@@ -219,15 +221,10 @@ class BluetoothModule(BaseModule):
                     LOGGER.debug("Bluetooth poll error: %s", exc)
 
                 try:
-                    await asyncio.wait_for(wake_event.wait(), timeout=1.0)
+                    await asyncio.wait_for(wake_event.wait(), timeout=0.6)
                 except asyncio.TimeoutError:
                     pass
         finally:
-            if subscribed_radio is not None and radio_token is not None:
-                try:
-                    subscribed_radio.remove_state_changed(radio_token)
-                except Exception:
-                    pass
             for w in watchers:
                 try:
                     w.stop()
