@@ -30,7 +30,7 @@ class WifiModule(BaseModule):
         return (160, 48)
 
     def get_expanded_size(self):
-        return (440, 180)
+        return (380, 172)
 
     def get_accent_color(self) -> QColor:
         return QColor(0, 120, 215) if self.is_on else QColor(100, 100, 100)
@@ -109,7 +109,8 @@ class WifiModule(BaseModule):
             
     def on_mouse_press(self, x, y, state):
         if state == "mini_player":
-            button_rect = QRect((440 - 80) // 2, 30, 80, 80)
+            w = self.island.width() if hasattr(self.island, 'width') else 380
+            button_rect = QRect((w - 80) // 2, 26, 80, 80)
             if button_rect.contains(int(x), int(y)):
                 import time
                 self.is_on = not self.is_on
@@ -221,12 +222,12 @@ class WifiModule(BaseModule):
 
     def paint_expanded(self, painter: QPainter, rect: QRect, anim_step: int):
         # Draw custom thick icon in the center
-        self.draw_thick_wifi(painter, rect.width() / 2, 70, 70, self.glow_intensity)
+        self.draw_thick_wifi(painter, rect.width() / 2, 66, 68, self.glow_intensity)
         
         # Draw connected text below the button
         font = QFont("Segoe UI", 12, QFont.Weight.Bold)
         painter.setFont(font)
         painter.setPen(QColor(255, 255, 255))
         status = self.ssid if self.connected and self.is_on else ("Not Connected" if self.is_on else "Off")
-        text_rect = QRect(20, 125, rect.width() - 40, 30)
+        text_rect = QRect(20, 120, rect.width() - 40, 30)
         painter.drawText(text_rect, Qt.AlignmentFlag.AlignCenter, status)

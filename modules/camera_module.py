@@ -32,7 +32,7 @@ class CameraModule(BaseModule):
         return (160, 48)
 
     def get_expanded_size(self):
-        return (440, 180)
+        return (380, 172)
 
     def get_accent_color(self) -> QColor:
         # Using a highly saturated, neon green for the active indicator
@@ -113,7 +113,8 @@ class CameraModule(BaseModule):
 
     def on_mouse_press(self, x, y, state):
         if state == "mini_player":
-            button_rect = QRect((440 - 80) // 2, 30, 80, 80)
+            w = self.island.width() if hasattr(self.island, 'width') else 380
+            button_rect = QRect((w - 80) // 2, 26, 80, 80)
             if button_rect.contains(int(x), int(y)):
                 if self.is_camera_in_use:
                     self.take_photo_action()
@@ -246,12 +247,12 @@ class CameraModule(BaseModule):
         self.draw_thick_camera(painter, rect.width() / 2, rect.height() / 2, 26)
 
     def paint_expanded(self, painter: QPainter, rect: QRect, anim_step: int):
-        self.draw_thick_camera(painter, rect.width() / 2, 70, 70)
+        self.draw_thick_camera(painter, rect.width() / 2, 66, 68)
 
         font = QFont("Segoe UI", 12, QFont.Weight.Bold)
         painter.setFont(font)
         painter.setPen(QColor(255, 255, 255))
 
         status = "Camera Active" if self.is_camera_in_use else "Camera"
-        text_rect = QRect(20, 125, rect.width() - 40, 30)
+        text_rect = QRect(20, 120, rect.width() - 40, 30)
         painter.drawText(text_rect, Qt.AlignmentFlag.AlignCenter, status)

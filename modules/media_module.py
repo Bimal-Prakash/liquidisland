@@ -42,8 +42,9 @@ class MediaModule(BaseModule):
         self._running = False
 
         # Live synced lyrics state (LRCLIB)
+        legacy_lyrics = QSettings("LiquidIsland", "Settings").value("live_lyrics_enabled", True, type=bool)
         self.live_lyrics_enabled = bool(
-            QSettings("LiquidIsland", "Settings").value("live_lyrics_enabled", True, type=bool)
+            QSettings("IsleGlass", "Settings").value("live_lyrics_enabled", legacy_lyrics, type=bool)
         )
         self.lyrics_stage = False
         self._lyrics = LyricsManager(on_update=self._on_lyrics_update)
@@ -51,7 +52,7 @@ class MediaModule(BaseModule):
         self._lyric_anim_start_t = 0.0
         self._lyric_anim_duration_s = 0.22
         self._lyrics_btn_rect = QRect()
-        self._last_expanded_size = (376, 160)
+        self._last_expanded_size = (380, 172)
         self._lyrics_dirty = False
         
     @property
@@ -69,7 +70,7 @@ class MediaModule(BaseModule):
 
     def set_live_lyrics_enabled(self, enabled: bool):
         self.live_lyrics_enabled = bool(enabled)
-        QSettings("LiquidIsland", "Settings").setValue("live_lyrics_enabled", self.live_lyrics_enabled)
+        QSettings("IsleGlass", "Settings").setValue("live_lyrics_enabled", self.live_lyrics_enabled)
         if not self.live_lyrics_enabled:
             self.lyrics_stage = False
         elif self.media_title:
@@ -117,11 +118,7 @@ class MediaModule(BaseModule):
             if len(cur) > 84 or max_len > 90:
                 return (488, 236)
             return (456, 212)
-        if self.live_lyrics_enabled:
-            lyr = self._get_lyrics_snapshot(trigger_fetch=False)
-            if str(lyr.get("current") or "").strip():
-                return (384, 174)
-        return (376, 160)
+        return (380, 172)
 
     def get_accent_color(self) -> QColor:
         return self.accent_color
@@ -689,7 +686,7 @@ class MediaModule(BaseModule):
             if self._lyrics_btn_rect.adjusted(-4, -4, 4, 4).contains(int(x), int(y)):
                 if not self.live_lyrics_enabled:
                     self.live_lyrics_enabled = True
-                    QSettings("LiquidIsland", "Settings").setValue("live_lyrics_enabled", True)
+                    QSettings("IsleGlass", "Settings").setValue("live_lyrics_enabled", True)
                     self.lyrics_stage = True
                 else:
                     self.lyrics_stage = not self.lyrics_stage

@@ -39,7 +39,7 @@ class BaseModule:
         """
         Returns (width, height) for the expanded (mini_player) state.
         """
-        return (440, 180)
+        return (380, 172)
 
     def get_accent_color(self) -> QColor:
         """

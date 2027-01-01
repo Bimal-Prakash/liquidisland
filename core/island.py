@@ -163,7 +163,7 @@ class IsleGlass(QWidget):
                 mod.on_tick(self.anim_step)
             
         # Global click detection for dismissal
-        if self.current_state == "mini_player":
+        if self.current_state == "mini_player" and not self._is_dragging_active():
             state = ctypes.windll.user32.GetAsyncKeyState(0x01)
             if state & 0x8000:
                 cursor_pos = QCursor.pos()
@@ -185,6 +185,12 @@ class IsleGlass(QWidget):
             for mod in self.modules:
                 if getattr(mod, 'lyrics_stage', False):
                     mod.lyrics_stage = False
+                if getattr(mod, 'dragging_vol', False):
+                    mod.dragging_vol = False
+                if getattr(mod, 'dragging_bright', False):
+                    mod.dragging_bright = False
+                if getattr(mod, 'dragging_progress', False):
+                    mod.dragging_progress = False
             if hasattr(self, 'cycle_list'):
                 self.active_module = self.get_active_module()
             
@@ -334,12 +340,21 @@ class IsleGlass(QWidget):
         if self.current_state == "idle":
             self.state_changed_signal.emit("mini_player")
 
+    def _is_dragging_active(self) -> bool:
+        mod = self.active_module
+        return bool(
+            mod and (
+                getattr(mod, 'dragging_vol', False)
+                or getattr(mod, 'dragging_bright', False)
+                or getattr(mod, 'dragging_progress', False)
+            )
+        )
+
     def leaveEvent(self, event):
         super().leaveEvent(event)
         if self.active_module:
             if (
-                getattr(self.active_module, 'dragging_vol', False)
-                or getattr(self.active_module, 'dragging_bright', False)
+                self._is_dragging_active()
                 or getattr(self.active_module, 'lyrics_stage', False)
             ):
                 return
@@ -396,6 +411,9 @@ class IsleGlass(QWidget):
         self.inactivity_timer.start(10000)
         
     def on_inactivity_timeout(self):
+        if self._is_dragging_active():
+            self.reset_inactivity_timer()
+            return
         if getattr(self, 'current_slot', 0) != 0:
             self.current_slot = 0
             if self.current_state == "mini_player":

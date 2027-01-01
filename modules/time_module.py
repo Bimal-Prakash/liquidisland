@@ -21,7 +21,7 @@ class TimeModule(BaseModule):
         return (160, 48)
 
     def get_expanded_size(self):
-        return (440, 180)
+        return (380, 172)
 
     def paint_idle(self, painter: QPainter, rect: QRect, anim_step: int):
         time_str = datetime.datetime.now().strftime("%I:%M").lstrip("0")
@@ -34,9 +34,9 @@ class TimeModule(BaseModule):
         date_str = datetime.datetime.now().strftime("%A, %B %d")
         
         painter.setPen(QColor(255, 255, 255))
-        painter.setFont(QFont('Segoe UI', 48, QFont.Weight.Bold))
-        painter.drawText(QRect(0, 35, rect.width(), 70), Qt.AlignmentFlag.AlignCenter, time_str)
+        painter.setFont(QFont('Segoe UI', 44, QFont.Weight.Bold))
+        painter.drawText(QRect(0, 30, rect.width(), 68), Qt.AlignmentFlag.AlignCenter, time_str)
         
         painter.setPen(QColor(180, 180, 180))
-        painter.setFont(QFont('Segoe UI', 14))
-        painter.drawText(QRect(0, 115, rect.width(), 30), Qt.AlignmentFlag.AlignCenter, date_str)
+        painter.setFont(QFont('Segoe UI', 13))
+        painter.drawText(QRect(0, 110, rect.width(), 30), Qt.AlignmentFlag.AlignCenter, date_str)

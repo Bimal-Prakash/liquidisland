@@ -37,7 +37,7 @@ class BatteryModule(BaseModule):
         return (200, 48)
 
     def get_expanded_size(self):
-        return (440, 180)
+        return (380, 172)
 
     def get_accent_color(self) -> QColor:
         if self.is_charging or self.percent > 50:
@@ -187,7 +187,7 @@ class BatteryModule(BaseModule):
         self.draw_thick_battery(painter, rect.width() / 2, rect.height() / 2, 26)
 
     def paint_expanded(self, painter: QPainter, rect: QRect, anim_step: int):
-        self.draw_thick_battery(painter, rect.width() / 2, 70, 70)
+        self.draw_thick_battery(painter, rect.width() / 2, 66, 68)
         
         font = QFont("Segoe UI", 12, QFont.Weight.Bold)
         painter.setFont(font)
@@ -202,7 +202,7 @@ class BatteryModule(BaseModule):
         else:
             status = f"{self.percent}%"
             
-        text_rect = QRect(20, 125, rect.width() - 40, 30)
+        text_rect = QRect(20, 120, rect.width() - 40, 30)
         painter.drawText(text_rect, Qt.AlignmentFlag.AlignCenter, status)
 
     def on_mouse_press(self, x: int, y: int, state: str):
