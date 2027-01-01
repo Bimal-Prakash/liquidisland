@@ -6,6 +6,7 @@ import time
 import winreg
 import ctypes
 from ctypes import wintypes
+from pathlib import Path
 from typing import List, Optional
 # pyrefly: ignore [missing-import]
 from PySide6.QtWidgets import QApplication, QWidget
@@ -396,10 +397,10 @@ class IsleGlass(QWidget):
     def _startup_command() -> str:
         if getattr(sys, 'frozen', False):
             return f'"{sys.executable}"'
-        py_path = Path(sys.executable) if 'Path' in globals() else __import__('pathlib').Path(sys.executable)
+        py_path = Path(sys.executable)
         pythonw = py_path.with_name("pythonw.exe")
         exe = str(pythonw) if pythonw.exists() else str(py_path)
-        main_py = str(__import__('pathlib').Path(__file__).resolve().parent.parent / "main.py")
+        main_py = str(Path(__file__).resolve().parent.parent / "main.py")
         return f'"{exe}" "{main_py}"'
 
     @staticmethod
