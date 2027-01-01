@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Redesigned the Focus Timer: round controls, a large countdown, and a preset selector that becomes a progress line.
+- Redesigned the battery panel: flat battery glyph, large percentage, and an Energy Saver switch.
 - Transitions run at the display's refresh rate with spring motion. The pill morphs continuously into the notch, and content cross-fades and zooms with it.
 - Renamed the product and repository configuration from LiquidIsland to IsleGlass (`Bimal-Prakash/IsleGlass`). Installing IsleGlass removes an existing LiquidIsland install, and the scroll sensitivity setting carries over.
 

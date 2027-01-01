@@ -2,6 +2,7 @@ import asyncio
 import ctypes
 from ctypes import wintypes
 import logging
+import math
 import re
 import subprocess
 import threading
@@ -10,10 +11,16 @@ import uuid
 # pyrefly: ignore [missing-import]
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt
 # pyrefly: ignore [missing-import]
-from PySide6.QtGui import QBrush, QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from core.module import BaseModule
+from core.ui import ui_font, white
 
 LOGGER = logging.getLogger("isleglass.battery")
+
+# Apple's system colours (dark appearance)
+GREEN = QColor(48, 209, 88)
+YELLOW = QColor(255, 214, 10)
+RED = QColor(255, 69, 58)
 
 _SAVER_OVERLAY_GUID = "961cc777-2547-4f9d-8174-7d86181b8a7a"
 _BALANCED_SCHEME_GUID = "381b4222-f694-41f0-9685-ff5bb260df2e"
@@ -75,7 +82,13 @@ class BatteryModule(BaseModule):
         self._fallback_saver_on = False
 
         self._saver_rect = QRectF()
-        self._hover_pos = QPointF(-1.0, -1.0)
+        self._compute_layout(*self.get_expanded_size())
+
+        # Eased UI state; None until the first tick, so nothing animates in from a default
+        self._last_tick_t = 0.0
+        self._switch_t: float | None = None
+        self._level: float | None = None
+        self._rgb: list[float] | None = None
 
         self._prev_wnf_override: int | None = None
         self._prev_overlay_guid: str | None = None
@@ -117,13 +130,14 @@ class BatteryModule(BaseModule):
         return (412, 142)
 
     def get_accent_color(self) -> QColor:
-        if getattr(self, "energy_saver_on", False):
-            return QColor(255, 204, 0)
-        if self.is_charging or self.percent > 50:
-            return QColor(52, 199, 89)
-        if self.percent >= 20:
-            return QColor(255, 204, 0)
-        return QColor(255, 59, 48)
+        """Battery colour as on iPhone: yellow saving power, green charging, red when low, otherwise white."""
+        if self.energy_saver_on:
+            return YELLOW
+        if self.is_charging:
+            return GREEN
+        if self.percent <= 20:
+            return RED
+        return QColor(255, 255, 255)
 
     def on_start(self):
         self._running = True
@@ -134,7 +148,18 @@ class BatteryModule(BaseModule):
         self._running = False
 
     def on_tick(self, anim_step):
-        pass
+        now = time.monotonic()
+        ease = 1.0 - math.exp(-(now - self._last_tick_t) * 14.0)
+        self._last_tick_t = now
+        color = self.get_accent_color()
+        rgb = [float(color.red()), float(color.green()), float(color.blue())]
+        on = 1.0 if self.energy_saver_on else 0.0
+        if self._rgb is None:
+            self._rgb, self._switch_t, self._level = rgb, on, float(self.percent)
+            return
+        self._rgb = [c + (t - c) * ease for c, t in zip(self._rgb, rgb)]
+        self._switch_t += (on - self._switch_t) * ease
+        self._level += (self.percent - self._level) * ease
 
     def start_poller(self):
         asyncio.run(self.poll_battery())
@@ -291,165 +316,126 @@ class BatteryModule(BaseModule):
                 LOGGER.debug("Battery poll error: %s", exc)
             await asyncio.sleep(2)
 
-    def draw_thick_battery(self, painter: QPainter, center_x: float, center_y: float, size: float):
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    # ── Rendering ────────────────────────────────────────────────────
+    def _compute_layout(self, w: float, h: float):
+        switch_w, switch_h = 46.0, 27.0
+        self._saver_rect = QRectF(w - 26.0 - switch_w, h - 49.0, switch_w, switch_h)
 
-        bw = size * 0.75
-        bh = size * 0.42
-        cw = size * 0.07
-        ch = size * 0.20
-        r = size * 0.08
-        pw = size * 0.08
-
-        body_rect = QRectF(center_x - bw / 2, center_y - bh / 2, bw, bh)
-        body_path = QPainterPath()
-        body_path.addRoundedRect(body_rect, r, r)
-
-        cap_rect = QRectF(center_x + bw / 2 + size * 0.02, center_y - ch / 2, cw, ch)
-        cap_path = QPainterPath()
-        cap_path.addRoundedRect(cap_rect, size * 0.03, size * 0.03)
-
-        top_y = center_y - bh / 2
-        bottom_y = center_y + bh / 2
-
-        # 1. Semi-transparent glass base
-        painter.setPen(QPen(QColor(255, 255, 255, 110), pw, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawPath(body_path)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(255, 255, 255, 110))
-        painter.drawPath(cap_path)
-
-        # Soft inner shadow
-        painter.setPen(QPen(QColor(0, 0, 0, 30), pw, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.translate(0, 1)
-        painter.drawPath(body_path)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(0, 0, 0, 30))
-        painter.drawPath(cap_path)
-        painter.translate(0, -1)
-
-        # 2. Fill Pill
-        padding = pw * 0.7
-        avail_w = bw - (2 * padding)
-        fill_w = max(0.0, avail_w * (self.percent / 100.0))
-        fill_h = bh - (2 * padding)
-
-        if fill_w > 1.0:
-            fill_rect = QRectF(center_x - bw / 2 + padding, center_y - bh / 2 + padding, fill_w, fill_h)
-            fill_r = max(2.0, r - padding)
-            fill_path = QPainterPath()
-            fill_path.addRoundedRect(fill_rect, fill_r, fill_r)
-
-            if self.energy_saver_on:
-                fill_color = QColor(255, 204, 0)
-            elif self.is_charging or self.percent > 50:
-                fill_color = QColor(52, 199, 89)
-            elif self.percent >= 20:
-                fill_color = QColor(255, 204, 0)
-            else:
-                fill_color = QColor(255, 59, 48)
-
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(fill_color)
-            painter.drawPath(fill_path)
-
-        # 3. Charging lightning bolt
-        if self.is_charging:
-            bs = size * 0.28
-            bx, by = center_x, center_y
-            bolt = QPainterPath()
-            bolt.moveTo(bx + bs * 0.05, by - bs * 0.5)
-            bolt.lineTo(bx - bs * 0.25, by + bs * 0.05)
-            bolt.lineTo(bx - bs * 0.02, by + bs * 0.05)
-            bolt.lineTo(bx - bs * 0.08, by + bs * 0.5)
-            bolt.lineTo(bx + bs * 0.25, by - bs * 0.05)
-            bolt.lineTo(bx + bs * 0.02, by - bs * 0.05)
-            bolt.closeSubpath()
-
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(255, 255, 255, 240))
-            painter.drawPath(bolt)
-
-        # 4. Glass reflection
-        refl_grad = QLinearGradient(center_x, top_y, center_x, bottom_y)
-        refl_grad.setColorAt(0, QColor(255, 255, 255, 120))
-        refl_grad.setColorAt(1, QColor(255, 255, 255, 0))
-        painter.setPen(QPen(QBrush(refl_grad), pw, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawPath(body_path)
-
-        # 5. Thin edge highlight
-        painter.setPen(QPen(QColor(255, 255, 255, 200), 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.translate(0, -1)
-        painter.drawPath(body_path)
-        painter.translate(0, 1)
-
-    def paint_idle(self, painter: QPainter, rect: QRect, anim_step: int):
-        self.draw_thick_battery(painter, rect.width() / 2, rect.height() / 2, 28)
-
-    def paint_expanded(self, painter: QPainter, rect: QRect, anim_step: int):
-        painter.save()
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        w, h = rect.width(), rect.height()
-        cx = w / 2.0
-
-        # Centered battery gauge (matches Wi-Fi / Bluetooth / Camera symmetry)
-        self.draw_thick_battery(painter, cx, h * 0.30, min(82.0, h * 0.58))
-
-        # Status line (percentage + charging or remaining time)
-        painter.setFont(QFont("Segoe UI", 11, QFont.Weight.DemiBold))
-        painter.setPen(QColor(255, 255, 255))
+    def _status_text(self) -> str:
         if not self.has_battery:
-            main_txt = "No Battery • AC Power"
-        elif self.is_charging:
-            main_txt = f"{self.percent}% • Charging"
-        elif self.life_time_s >= 60:
+            return "No Battery"
+        if self.is_charging:
+            return "Charged" if self.percent >= 100 else "Charging"
+        if self.life_time_s >= 60:
             hrs, rem = divmod(self.life_time_s, 3600)
             mins = rem // 60
-            rem_txt = f"{hrs}h {mins}m left" if hrs else f"{mins}m left"
-            main_txt = f"{self.percent}% • {rem_txt}"
-        elif self.percent < 20:
-            main_txt = f"{self.percent}% • Low Power"
-        else:
-            main_txt = f"{self.percent}%"
-        painter.drawText(QRectF(20, h * 0.49, w - 40, 24), Qt.AlignmentFlag.AlignCenter, main_txt)
+            return f"{hrs}h {mins}m left" if hrs else f"{mins}m left"
+        return "Low Battery" if self.percent <= 20 else "Battery"
 
-        # Minimal frosted Energy Saver pill button centered below (matches IsleDrop pill style)
-        is_on = bool(self.energy_saver_on)
-        pill_w = 128.0 if is_on else 108.0
-        pill_h = 24.0
-        self._saver_rect = QRectF(cx - pill_w / 2.0, h - 38.0, pill_w, pill_h)
-        hov = self._saver_rect.contains(self._hover_pos)
+    def _draw_battery(self, painter: QPainter, x: float, cy: float, width: float):
+        """Flat battery glyph: thin outline, solid level, small cap."""
+        body_w, height = width * 0.91, width * 0.44
+        line = max(1.2, width * 0.032)
+        body = QRectF(x, cy - height / 2.0, body_w, height)
+        radius = height * 0.32
 
-        if is_on:
-            bg_col = QColor(255, 204, 0, 56 if hov else 38)
-            edge_col = QColor(255, 204, 0, 175 if hov else 120)
-            txt_col = QColor(255, 218, 75)
-            lbl = "Energy Saver • ON"
-        else:
-            bg_col = QColor(255, 255, 255, 42 if hov else 22)
-            edge_col = QColor(255, 255, 255, 85 if hov else 42)
-            txt_col = QColor(225, 232, 245)
-            lbl = "Energy Saver"
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(white(110), line))
+        half = line / 2.0
+        painter.drawRoundedRect(body.adjusted(half, half, -half, -half), radius - half, radius - half)
 
-        painter.setBrush(bg_col)
-        painter.setPen(QPen(edge_col, 1.0))
-        painter.drawRoundedRect(self._saver_rect, pill_h / 2.0, pill_h / 2.0)
+        cap_w, cap_h = width * 0.045, height * 0.36
+        cap = QPainterPath()
+        cap.addRoundedRect(QRectF(x + width - cap_w, cy - cap_h / 2.0, cap_w, cap_h), cap_w * 0.5, cap_w * 0.5)
+        painter.fillPath(cap, white(110))
 
-        painter.setPen(txt_col)
-        painter.setFont(QFont("Segoe UI", 8, QFont.Weight.DemiBold))
-        painter.drawText(self._saver_rect, Qt.AlignmentFlag.AlignCenter, lbl)
+        gap = line * 2.1
+        inner = body.adjusted(gap, gap, -gap, -gap)
+        level = self.percent if self._level is None else self._level
+        level = max(0.0, min(100.0, level)) / 100.0
+        if level > 0.0:
+            color = QColor(*(int(round(c)) for c in self._rgb)) if self._rgb else self.get_accent_color()
+            # Clip the full shape, so a nearly empty battery keeps its rounded left edge
+            shape = QPainterPath()
+            shape.addRoundedRect(inner, radius - gap * 0.8, radius - gap * 0.8)
+            cut = QPainterPath()
+            cut.addRect(QRectF(inner.left(), inner.top(), max(line * 1.5, inner.width() * level), inner.height()))
+            painter.fillPath(shape.intersected(cut), color)
 
-        painter.restore()
+        if self.is_charging:
+            self._draw_bolt(painter, body.center(), height * 0.80)
 
-    def on_mouse_move(self, x: int, y: int, state: str):
-        self._hover_pos = QPointF(float(x), float(y))
+    @staticmethod
+    def _draw_bolt(painter: QPainter, c: QPointF, size: float):
+        bolt = QPainterPath()
+        points = ((0.10, -0.50), (-0.30, 0.08), (-0.03, 0.08), (-0.10, 0.50), (0.30, -0.08), (0.03, -0.08))
+        bolt.moveTo(c.x() + points[0][0] * size, c.y() + points[0][1] * size)
+        for px, py in points[1:]:
+            bolt.lineTo(c.x() + px * size, c.y() + py * size)
+        bolt.closeSubpath()
+        # Dark keyline keeps the bolt readable on any fill colour
+        painter.strokePath(bolt, QPen(QColor(0, 0, 0, 120), size * 0.14, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        painter.fillPath(bolt, QColor(255, 255, 255))
+
+    def _draw_switch(self, painter: QPainter, r: QRectF):
+        t = self._switch_t if self._switch_t is not None else float(self.energy_saver_on)
+        radius = r.height() / 2.0
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(white(48 * (1.0 - t)))
+        painter.drawRoundedRect(r, radius, radius)
+        on = QColor(GREEN)
+        on.setAlphaF(max(0.0, min(1.0, t)))
+        painter.setBrush(on)
+        painter.drawRoundedRect(r, radius, radius)
+        knob = r.height() - 4.0
+        x = r.left() + 2.0 + (r.width() - knob - 4.0) * t
+        painter.setBrush(QColor(0, 0, 0, 40))
+        painter.drawEllipse(QRectF(x, r.top() + 2.8, knob, knob))
+        painter.setBrush(QColor(255, 255, 255))
+        painter.drawEllipse(QRectF(x, r.top() + 2.0, knob, knob))
+
+    def paint_idle(self, painter: QPainter, rect: QRect, anim_step: int):
+        self._draw_battery(painter, 14.0, rect.height() / 2.0, 29.0)
+        painter.setPen(white(255))
+        painter.setFont(ui_font(11, QFont.Weight.DemiBold))
+        painter.drawText(
+            QRect(46, 0, rect.width() - 61, rect.height()),
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+            f"{self.percent}%" if self.has_battery else "AC",
+        )
+
+    def paint_expanded(self, painter: QPainter, rect: QRect, anim_step: int):
+        self._compute_layout(rect.width(), rect.height())
+        margin, center_y = 26.0, 49.0
+
+        self._draw_battery(painter, margin, center_y, 76.0)
+
+        # Percentage, with the status sharing its baseline
+        text = f"{self.percent}%" if self.has_battery else "AC"
+        right, baseline = rect.width() - margin, center_y + 17.0
+        painter.setPen(white(255))
+        painter.setFont(ui_font(36, QFont.Weight.Light))
+        text_w = painter.fontMetrics().horizontalAdvance(text)
+        painter.drawText(QPointF(right - text_w, baseline), text)
+        status = self._status_text()
+        painter.setPen(white(160))
+        painter.setFont(ui_font(11, QFont.Weight.Normal))
+        status_w = painter.fontMetrics().horizontalAdvance(status)
+        painter.drawText(QPointF(right - text_w - 9.0 - status_w, baseline), status)
+
+        # Energy Saver row
+        row = self._saver_rect
+        painter.setPen(white(230))
+        painter.setFont(ui_font(11, QFont.Weight.Normal))
+        painter.drawText(
+            QRectF(margin, row.top(), row.left() - margin - 10.0, row.height()),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            "Energy Saver",
+        )
+        self._draw_switch(painter, row)
 
     def on_mouse_press(self, x: int, y: int, state: str):
-        if state == "mini_player" and self._saver_rect.contains(x, y):
+        if state == "mini_player" and self._saver_rect.adjusted(-6, -6, 6, 6).contains(x, y):
             if not self._busy_toggling:
                 threading.Thread(target=self.toggle_energy_saver_sync, name="isleglass-energy-saver", daemon=True).start()
 

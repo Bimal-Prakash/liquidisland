@@ -18,7 +18,7 @@ Formerly known as LiquidIsland.
 - **Media & Synced Lyrics:** Displays live Windows playback metadata, album art, progress scrubbing, and playback controls (`Prev`, `Play/Pause`, `Next`). Click the album cover to focus the playing app, or open the **Lyrics Stage** for timestamped synced lyrics with an adaptive accent palette sampled directly from the album cover.
 - **IsleDrop + Windows Share:** Drag files or folders onto the island from any window to stash them with native thumbnails/icons, drag them back out into another app, or click **Share** to open the native multi-file Windows Share sheet.
 - **Volume & Brightness:** Responsive Core Audio (`ole32`) volume + mute slider and DDC/CI / WMI screen brightness slider.
-- **Focus Timer:** Built-in Pomodoro/focus live activity (`25m`, `10m`, `5m`, `1m`) showing a live progress ring in the compact idle pill.
+- **Focus Timer:** Built-in Pomodoro/focus live activity (`1`, `5`, `10`, `25` min) showing a live progress ring in the compact idle pill.
 - **Wi-Fi & Bluetooth:** Shows your current Wi-Fi SSID or active Bluetooth audio device name (`DeviceWatcher`) with instant one-click radio toggles.
 - **Battery & Windows 11 Energy Saver:** Displays remaining battery percentage/runtime alongside an **Energy Saver** switch that syncs with the Windows tray and restores your previous power overlay, CPU state, and brightness when toggled off.
 - **Camera & Lock Key HUD:** Quick shortcut to launch the Windows Camera app (or trigger shutter when active), plus brief `154×36` toasts when Caps Lock or Num Lock changes.

@@ -148,6 +148,28 @@ class IslandAndModuleTests(unittest.TestCase):
         self.assertFalse(timer.running)
         self.assertEqual(timer.remaining_s, 600.0)
 
+    def test_timer_clicks_follow_visible_controls(self):
+        island = self._make_island()
+        timer = TimerModule(island)
+        island._layer = (timer, False, timer.get_expanded_size())
+
+        def click(rect):
+            timer.on_mouse_press(rect.center().x(), rect.center().y(), "mini_player")
+
+        click(timer._preset_rects[1][0])
+        self.assertEqual(timer.duration_s, 300)
+        click(timer._btn_toggle)
+        self.assertTrue(timer.running)
+
+        # Presets are hidden during a countdown, so a click there must not change it
+        timer.remaining_s = 200.0
+        click(timer._preset_rects[3][0])
+        self.assertEqual((timer.duration_s, timer.remaining_s, timer.running), (300, 200.0, True))
+
+        click(timer._btn_reset)
+        self.assertEqual((timer.remaining_s, timer.running), (300.0, False))
+        self.assertEqual([timer._clock(s) for s in (300, 59.2, 0.4, 0)], ["5:00", "1:00", "0:01", "0:00"])
+
     def test_media_update_without_timeline_still_updates_track_and_triggers_lyrics(self):
         island = self._make_island()
         media = MediaModule(island)
@@ -215,6 +237,31 @@ class IslandAndModuleTests(unittest.TestCase):
         self.assertFalse(bat.is_cycleable)
         self.assertFalse(bat.is_active())
         self.assertNotIn(bat, island.cycle_list)
+
+    def test_battery_switch_click_area_colour_and_status(self):
+        bat = BatteryModule(self._make_island())
+        bat.has_battery = True
+        with patch("modules.battery_module.threading.Thread") as thread:
+            bat.on_mouse_press(40.0, 49.0, "mini_player")  # battery glyph
+            bat.on_mouse_press(60.0, bat._saver_rect.center().y(), "mini_player")  # row label
+            thread.assert_not_called()
+            bat.on_mouse_press(bat._saver_rect.center().x(), bat._saver_rect.center().y(), "mini_player")
+            thread.assert_called_once()
+
+        seen = []
+        for percent, charging, saver, left in ((80, False, False, 11520), (60, True, False, -1), (100, True, False, -1), (15, False, False, -1), (15, False, True, -1)):
+            bat.percent, bat.is_charging, bat.energy_saver_on, bat.life_time_s = percent, charging, saver, left
+            seen.append((bat._status_text(), bat.get_accent_color().name()))
+        self.assertEqual(
+            seen,
+            [
+                ("3h 12m left", "#ffffff"),
+                ("Charging", "#30d158"),
+                ("Charged", "#30d158"),
+                ("Low Battery", "#ff453a"),
+                ("Low Battery", "#ffd60a"),
+            ],
+        )
 
     def test_camera_module_uses_os_startfile_and_closes_winreg_keys(self):
         island = self._make_island()
