@@ -63,7 +63,8 @@ class BatteryModule(BaseModule):
 
     def __init__(self, island):
         super().__init__(island)
-        self.is_cycleable = True
+        self.has_battery = self.system_has_battery()
+        self.is_cycleable = self.has_battery
         self.percent = 100
         self.is_charging = False
         self.life_time_s = -1
@@ -93,8 +94,21 @@ class BatteryModule(BaseModule):
     def priority(self) -> int:
         return 1
 
-    def is_active(self) -> bool:
+    @staticmethod
+    def system_has_battery() -> bool:
+        """Return False when Windows reports no system battery (BatteryFlag & 128 on desktops)."""
+        try:
+            status = SYSTEM_POWER_STATUS()
+            if ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(status)):
+                flag = int(status.BatteryFlag)
+                if flag != 255 and (flag & 128):
+                    return False
+        except Exception:
+            pass
         return True
+
+    def is_active(self) -> bool:
+        return bool(self.has_battery)
 
     def get_idle_size(self):
         return (136, 36)
@@ -236,20 +250,35 @@ class BatteryModule(BaseModule):
                 status = SYSTEM_POWER_STATUS()
                 sys_flag = 0
                 if ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(status)):
-                    p = status.BatteryLifePercent
-                    if p != 255:
-                        self.percent = max(0, min(100, int(p)))
-                    charging = (status.ACLineStatus == 1)
-                    if not charging and 60 <= int(status.BatteryLifeTime) < 0xFFFFFFFF:
-                        self.life_time_s = int(status.BatteryLifeTime)
-                    else:
-                        self.life_time_s = -1
+                    b_flag = int(status.BatteryFlag)
+                    no_battery = (b_flag != 255) and bool(b_flag & 128)
+                    new_has_battery = not no_battery
+                    if new_has_battery != self.has_battery:
+                        self.has_battery = new_has_battery
+                        self.is_cycleable = new_has_battery
+                        if hasattr(self.island, "cycle_rebuild_requested_signal"):
+                            self.island.cycle_rebuild_requested_signal.emit()
+                        elif hasattr(self.island, "rebuild_cycle_list"):
+                            self.island.rebuild_cycle_list()
 
-                    if prev_charging is not None and not prev_charging and charging:
-                        if hasattr(self.island, "popup_requested_signal"):
-                            self.island.popup_requested_signal.emit(self, 3000)
-                    self.is_charging = charging
-                    prev_charging = charging
+                    if self.has_battery:
+                        p = status.BatteryLifePercent
+                        if p != 255:
+                            self.percent = max(0, min(100, int(p)))
+                        charging = (status.ACLineStatus == 1)
+                        if not charging and 60 <= int(status.BatteryLifeTime) < 0xFFFFFFFF:
+                            self.life_time_s = int(status.BatteryLifeTime)
+                        else:
+                            self.life_time_s = -1
+
+                        if prev_charging is not None and not prev_charging and charging:
+                            if hasattr(self.island, "popup_requested_signal"):
+                                self.island.popup_requested_signal.emit(self, 3000)
+                        self.is_charging = charging
+                        prev_charging = charging
+                    else:
+                        self.is_charging = False
+                        self.life_time_s = -1
                     sys_flag = int(status.SystemStatusFlag)
 
                 if not self._busy_toggling and time.monotonic() >= self._sync_cooldown_until:
@@ -373,7 +402,9 @@ class BatteryModule(BaseModule):
         # Status line (percentage + charging or remaining time)
         painter.setFont(QFont("Segoe UI", 11, QFont.Weight.DemiBold))
         painter.setPen(QColor(255, 255, 255))
-        if self.is_charging:
+        if not self.has_battery:
+            main_txt = "No Battery • AC Power"
+        elif self.is_charging:
             main_txt = f"{self.percent}% • Charging"
         elif self.life_time_s >= 60:
             hrs, rem = divmod(self.life_time_s, 3600)

@@ -36,6 +36,8 @@ class MediaModule(BaseModule):
         self.is_playing = False
         self.media_thumb_bytes = b""
         self.media_thumb_pixmap = None
+        self._pending_thumb_image: QImage | None = None
+        self._clear_thumb_pixmap = False
         
         self.accent_color = QColor(232, 236, 244)
         self.dragging_progress = False
@@ -173,7 +175,19 @@ class MediaModule(BaseModule):
     def on_stop(self):
         self._running = False
 
+    def _flush_pending_thumb(self):
+        if self._clear_thumb_pixmap:
+            self._clear_thumb_pixmap = False
+            self._pending_thumb_image = None
+            self.media_thumb_pixmap = None
+            return
+        img = self._pending_thumb_image
+        if img is not None:
+            self._pending_thumb_image = None
+            self.media_thumb_pixmap = QPixmap.fromImage(img) if not img.isNull() else None
+
     def on_tick(self, anim_step):
+        self._flush_pending_thumb()
         now = time.time()
         if not self.dragging_progress and self.media_end > 0:
             if hasattr(self, 'last_anim_time'):
@@ -292,11 +306,18 @@ class MediaModule(BaseModule):
         if thumb_bytes and thumb_bytes != self.media_thumb_bytes:
             self.media_thumb_bytes = thumb_bytes
             img = QImage.fromData(thumb_bytes)
-            self.media_thumb_pixmap = QPixmap.fromImage(img)
-            self.accent_color = self.extract_album_accent_color(img)
+            if not img.isNull():
+                self.accent_color = self.extract_album_accent_color(img)
+                self._pending_thumb_image = img
+                self._clear_thumb_pixmap = False
+            else:
+                self.accent_color = QColor(232, 236, 244)
+                self._pending_thumb_image = None
+                self._clear_thumb_pixmap = True
         elif not thumb_bytes and self.media_thumb_bytes:
             self.media_thumb_bytes = b""
-            self.media_thumb_pixmap = None
+            self._pending_thumb_image = None
+            self._clear_thumb_pixmap = True
             self.accent_color = QColor(232, 236, 244)
 
         if is_new_track and self.live_lyrics_enabled and title:
@@ -354,6 +375,7 @@ class MediaModule(BaseModule):
         return best_color
 
     def paint_idle(self, painter: QPainter, rect: QRect, anim_step: int):
+        self._flush_pending_thumb()
         art_size = 24
         art_x, art_y = 7, (rect.height() - art_size) // 2
         if self.media_thumb_pixmap:
@@ -589,6 +611,7 @@ class MediaModule(BaseModule):
         painter.restore()
 
     def paint_expanded(self, painter: QPainter, rect: QRect, anim_step: int):
+        self._flush_pending_thumb()
         lyr = self._get_lyrics_snapshot(trigger_fetch=self.live_lyrics_enabled)
         lyr_cur = str(lyr.get("current") or "").strip()
         is_stage = self.lyrics_stage

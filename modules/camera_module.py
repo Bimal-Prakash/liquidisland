@@ -1,8 +1,9 @@
 import winreg
 import asyncio
 import threading
-import subprocess
+import os
 import ctypes
+from ctypes import wintypes
 # pyrefly: ignore [missing-import]
 from PySide6.QtGui import QPainter, QColor, QFont, QPen, QBrush, QPainterPath, QLinearGradient
 # pyrefly: ignore [missing-import]
@@ -65,49 +66,50 @@ class CameraModule(BaseModule):
     def check_webcam_active(self) -> bool:
         base_path = r'Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam'
         try:
-            root_key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, base_path)
-            subkeys = []
-            i = 0
-            while True:
-                try:
-                    subkeys.append(winreg.EnumKey(root_key, i))
-                    i += 1
-                except OSError:
-                    break
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, base_path) as root_key:
+                subkeys = []
+                i = 0
+                while True:
+                    try:
+                        subkeys.append(winreg.EnumKey(root_key, i))
+                        i += 1
+                    except OSError:
+                        break
 
             for sk in subkeys:
                 target_path = f'{base_path}\\{sk}'
                 if sk == 'NonPackaged':
                     try:
-                        np_key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, target_path)
-                        j = 0
-                        while True:
-                            try:
-                                app_name = winreg.EnumKey(np_key, j)
-                                app_path = f'{target_path}\\{app_name}'
-                                app_k = winreg.OpenKey(winreg.HKEY_CURRENT_USER, app_path)
+                        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, target_path) as np_key:
+                            j = 0
+                            while True:
                                 try:
-                                    t_start, _ = winreg.QueryValueEx(app_k, 'LastUsedTimeStart')
-                                    t_stop, _ = winreg.QueryValueEx(app_k, 'LastUsedTimeStop')
-                                    if t_start > 0 and t_stop == 0:
-                                        return True
-                                except Exception: pass
+                                    app_name = winreg.EnumKey(np_key, j)
+                                except OSError:
+                                    break
                                 j += 1
-                            except OSError:
-                                break
-                    except Exception: pass
+                                app_path = f'{target_path}\\{app_name}'
+                                try:
+                                    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, app_path) as app_k:
+                                        t_start, _ = winreg.QueryValueEx(app_k, 'LastUsedTimeStart')
+                                        t_stop, _ = winreg.QueryValueEx(app_k, 'LastUsedTimeStop')
+                                        if t_start > 0 and t_stop == 0:
+                                            return True
+                                except OSError:
+                                    pass
+                    except OSError:
+                        pass
                 else:
                     try:
-                        app_k = winreg.OpenKey(winreg.HKEY_CURRENT_USER, target_path)
-                        try:
+                        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, target_path) as app_k:
                             t_start, _ = winreg.QueryValueEx(app_k, 'LastUsedTimeStart')
                             t_stop, _ = winreg.QueryValueEx(app_k, 'LastUsedTimeStop')
                             if t_start > 0 and t_stop == 0:
                                 return True
-                        except Exception: pass
-                    except Exception: pass
+                    except OSError:
+                        pass
             return False
-        except Exception:
+        except OSError:
             return False
 
     def on_mouse_press(self, x, y, state):
@@ -129,7 +131,7 @@ class CameraModule(BaseModule):
 
     def launch_camera_app(self):
         try:
-            subprocess.Popen("start microsoft.windows.camera:", shell=True)
+            os.startfile("microsoft.windows.camera:")
         except Exception:
             pass
 
@@ -140,12 +142,13 @@ class CameraModule(BaseModule):
             
             def enum_windows_callback(h, extra):
                 nonlocal hwnd
-                if not user32.IsWindowVisible(h):
+                hw = wintypes.HWND(h)
+                if not user32.IsWindowVisible(hw):
                     return True
-                length = user32.GetWindowTextLengthW(h)
+                length = user32.GetWindowTextLengthW(hw)
                 if length > 0:
                     buff = ctypes.create_unicode_buffer(length + 1)
-                    user32.GetWindowTextW(h, buff, length + 1)
+                    user32.GetWindowTextW(hw, buff, length + 1)
                     title = buff.value
                     title_lower = title.lower()
 
@@ -158,12 +161,13 @@ class CameraModule(BaseModule):
                         return False
                 return True
 
-            WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_int, ctypes.c_int)
+            WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
             user32.EnumWindows(WNDENUMPROC(enum_windows_callback), 0)
 
             if hwnd:
-                user32.ShowWindow(hwnd, 9)
-                user32.SetForegroundWindow(hwnd)
+                hwnd_arg = wintypes.HWND(hwnd)
+                user32.ShowWindow(hwnd_arg, 9)
+                user32.SetForegroundWindow(hwnd_arg)
 
                 # Trigger shutter keypress (VK_SPACE = 0x20)
                 user32.keybd_event(0x20, 0, 0, 0)

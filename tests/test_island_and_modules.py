@@ -106,9 +106,11 @@ class IslandAndModuleTests(unittest.TestCase):
             LockStatusModule,
         ]
         # Avoid spawning OS background hardware polling threads in headless tests.
-        for cls in classes:
-            with patch.object(cls, "on_start", return_value=None):
-                island.register_module(cls)
+        # Pin system_has_battery()=True so cycle order stays deterministic on desktop VMs/CI.
+        with patch.object(BatteryModule, "system_has_battery", return_value=True):
+            for cls in classes:
+                with patch.object(cls, "on_start", return_value=None):
+                    island.register_module(cls)
 
         cycle_names = [m.__class__.__name__ for m in island.cycle_list[1:]]
         self.assertEqual(
@@ -194,6 +196,156 @@ class IslandAndModuleTests(unittest.TestCase):
             self.assertEqual(mod.active_alert, ("Caps Lock", True))
             self.assertTrue(mod.is_active())
             self.assertEqual(mod.get_idle_size(), (154, 36))
+
+    def test_battery_module_filters_desktop_without_battery(self):
+        import ctypes
+
+        def fake_status(ptr):
+            st = ctypes.cast(ptr, ctypes.POINTER(ctypes.c_ubyte * 12)).contents
+            st[1] = 128  # BatteryFlag = 128 (No system battery)
+            return 1
+
+        island = self._make_island()
+        with patch("ctypes.windll.kernel32.GetSystemPowerStatus", side_effect=fake_status):
+            self.assertFalse(BatteryModule.system_has_battery())
+            with patch.object(BatteryModule, "on_start", return_value=None):
+                island.register_module(BatteryModule)
+        bat = next(m for m in island.modules if isinstance(m, BatteryModule))
+        self.assertFalse(bat.has_battery)
+        self.assertFalse(bat.is_cycleable)
+        self.assertFalse(bat.is_active())
+        self.assertNotIn(bat, island.cycle_list)
+
+    def test_camera_module_uses_os_startfile_and_closes_winreg_keys(self):
+        island = self._make_island()
+        cam = CameraModule(island)
+        with patch("os.startfile") as mock_start:
+            cam.launch_camera_app()
+        mock_start.assert_called_once_with("microsoft.windows.camera:")
+
+        opened = []
+        closed = []
+
+        class FakeKey:
+            def __init__(self, path):
+                self.path = path
+                opened.append(path)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                closed.append(self.path)
+                return False
+
+        def fake_open(_root, subkey):
+            return FakeKey(subkey)
+
+        def fake_enum(key, idx):
+            if key.path.endswith("webcam") and idx == 0:
+                return "PackagedApp"
+            raise OSError("end")
+
+        def fake_query(_key, name):
+            return (12345 if name == "LastUsedTimeStart" else 0, 11)
+
+        with (
+            patch("winreg.OpenKey", side_effect=fake_open),
+            patch("winreg.EnumKey", side_effect=fake_enum),
+            patch("winreg.QueryValueEx", side_effect=fake_query),
+        ):
+            self.assertTrue(cam.check_webcam_active())
+        self.assertEqual(len(opened), 2)
+        self.assertEqual(closed, opened)
+
+    def test_prompt_install_supports_portable_mode_and_uses_app_version(self):
+        import main as app_main
+
+        fake_box = unittest.mock.MagicMock()
+        portable_btn = object()
+        fake_box.addButton.side_effect = ["install", portable_btn, "cancel"]
+        fake_box.clickedButton.return_value = portable_btn
+
+        fake_msg_cls = unittest.mock.MagicMock(return_value=fake_box)
+        fake_msg_cls.Icon = app_main.QMessageBox.Icon
+        fake_msg_cls.StandardButton = app_main.QMessageBox.StandardButton
+        fake_msg_cls.ButtonRole = app_main.QMessageBox.ButtonRole
+
+        with (
+            patch.object(app_main.sys, "frozen", True, create=True),
+            patch.object(app_main.sys, "executable", r"C:\Downloads\IsleGlass.exe"),
+            patch("os.getenv", return_value=r"C:\Users\Tester\AppData\Roaming"),
+            patch.object(app_main, "QMessageBox", fake_msg_cls),
+        ):
+            app_main.prompt_install()  # Should return cleanly without calling sys.exit
+
+        text_src = Path(app_main.__file__).read_text(encoding="utf-8")
+        self.assertIn('"DisplayVersion", 0, winreg.REG_SZ, APP_VERSION', text_src)
+
+    def test_media_defers_qpixmap_creation_to_main_thread(self):
+        from PySide6.QtCore import QBuffer, QIODevice
+        from PySide6.QtGui import QColor, QImage
+
+        img = QImage(16, 16, QImage.Format.Format_RGBA8888)
+        img.fill(QColor(240, 120, 40))
+        buf = QBuffer()
+        buf.open(QIODevice.OpenModeFlag.WriteOnly)
+        img.save(buf, "PNG")
+        png_bytes = bytes(buf.data())
+
+        island = self._make_island()
+        media = MediaModule(island)
+        media.live_lyrics_enabled = False
+
+        with patch("modules.media_module.QPixmap.fromImage") as mock_from_img:
+            media.update_media("Spotify", "Song", "Artist", True, 1.0, 120.0, png_bytes)
+            mock_from_img.assert_not_called()
+            self.assertIsNone(media.media_thumb_pixmap)
+
+        # Now convert on GUI thread during tick
+        media.on_tick(1)
+        self.assertIsNotNone(media.media_thumb_pixmap)
+        self.assertFalse(media.media_thumb_pixmap.isNull())
+
+        # Empty bytes clear queued/existing pixmap cleanly on next flush
+        media.update_media("Spotify", "Song", "Artist", True, 2.0, 120.0, b"")
+        media.on_tick(2)
+        self.assertIsNone(media.media_thumb_pixmap)
+
+    def test_island_isolates_faulty_module_tick_and_paint(self):
+        from PySide6.QtGui import QImage
+
+        class BrokenModule(BaseModule):
+            @property
+            def priority(self) -> int:
+                return 99
+
+            def is_active(self) -> bool:
+                return True
+
+            def on_tick(self, _step: int):
+                raise RuntimeError("boom tick")
+
+            def paint_idle(self, _painter, _rect, _step):
+                raise RuntimeError("boom paint")
+
+        island = self._make_island()
+        mod = BrokenModule(island)
+        mod._enabled = True
+        island.modules = [mod]
+        island.active_module = mod
+
+        with (
+            patch.object(island, "_is_fullscreen_active", return_value=False),
+            patch("core.island.LOGGER"),
+        ):
+            island.update_animation()
+
+            canvas = QImage(136, 36, QImage.Format.Format_ARGB32_Premultiplied)
+            island.resize(136, 36)
+            island.render(canvas)
+        self.assertIn("tick:BrokenModule", island._logged_ui_errors)
+        self.assertIn("paint:BrokenModule", island._logged_ui_errors)
 
 
 if __name__ == "__main__":

@@ -28,6 +28,7 @@ class IsleGlass(QWidget):
     state_changed_signal = Signal(str)
     popup_requested_signal = Signal(object, int)
     update_available_signal = Signal(object)
+    cycle_rebuild_requested_signal = Signal()
 
     def __init__(self):
         super().__init__()
@@ -88,12 +89,14 @@ class IsleGlass(QWidget):
 
         # Animation state
         self.anim_step = 0
+        self._logged_ui_errors: set[str] = set()
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.update_animation)
         self.timer.start(16)
         
         self.state_changed_signal.connect(self.animate_state_change)
         self.popup_requested_signal.connect(self.show_module_popup)
+        self.cycle_rebuild_requested_signal.connect(self.rebuild_cycle_list)
         
         self.accent_color = QColor(0, 255, 204)
         self.update_system_accent_color()
@@ -438,7 +441,13 @@ class IsleGlass(QWidget):
             
         for mod in self.modules:
             if self.is_module_enabled(mod) and hasattr(mod, 'on_tick'):
-                mod.on_tick(self.anim_step)
+                try:
+                    mod.on_tick(self.anim_step)
+                except Exception as exc:
+                    err_key = f"tick:{mod.__class__.__name__}"
+                    if err_key not in self._logged_ui_errors:
+                        self._logged_ui_errors.add(err_key)
+                        LOGGER.exception("Module tick error in %s: %s", mod.__class__.__name__, exc)
             
         # Global click detection for dismissal (skipped when double-click hard-locked or Share UI open)
         if (
@@ -669,10 +678,19 @@ class IsleGlass(QWidget):
             painter.translate(ear_offset, 0)
 
         if self.active_module:
-            if self.current_state == "idle":
-                self.active_module.paint_idle(painter, content_rect, self.anim_step)
-            else:
-                self.active_module.paint_expanded(painter, content_rect, self.anim_step)
+            painter.save()
+            try:
+                if self.current_state == "idle":
+                    self.active_module.paint_idle(painter, content_rect, self.anim_step)
+                else:
+                    self.active_module.paint_expanded(painter, content_rect, self.anim_step)
+            except Exception as exc:
+                err_key = f"paint:{self.active_module.__class__.__name__}"
+                if err_key not in self._logged_ui_errors:
+                    self._logged_ui_errors.add(err_key)
+                    LOGGER.exception("Module paint error in %s: %s", self.active_module.__class__.__name__, exc)
+            finally:
+                painter.restore()
 
         # Subtle bottom-center indicator bar when double-click hard-locked (matches active module / album accent)
         if self.current_state == "mini_player" and getattr(self, '_hard_locked', False) and rect.height() >= 64:

@@ -5,6 +5,7 @@ import logging
 from PySide6.QtWidgets import QApplication
 from core.logging_setup import setup_logging
 from core.island import IsleGlass
+from core.version import APP_VERSION
 from modules.time_module import TimeModule
 from modules.media_module import MediaModule
 from modules.wifi_module import WifiModule
@@ -54,12 +55,14 @@ def remove_legacy_install():
         pass
 
     # Only the exe we installed is deleted; rmdir leaves the folder alone if anything else is in it.
-    legacy_dir = os.path.join(os.getenv('APPDATA'), 'liquidisland')
-    try:
-        os.remove(os.path.join(legacy_dir, 'LiquidIsland.exe'))
-        os.rmdir(legacy_dir)
-    except OSError:
-        pass
+    appdata_dir = os.getenv('APPDATA')
+    if appdata_dir:
+        legacy_dir = os.path.join(appdata_dir, 'liquidisland')
+        try:
+            os.remove(os.path.join(legacy_dir, 'LiquidIsland.exe'))
+            os.rmdir(legacy_dir)
+        except OSError:
+            pass
 
 def prompt_install():
     if not getattr(sys, 'frozen', False):
@@ -67,15 +70,33 @@ def prompt_install():
         
     exe_path = sys.executable
     appdata = os.getenv('APPDATA')
+    if not appdata:
+        return
     install_dir = os.path.join(appdata, 'IsleGlass')
     target_exe = os.path.join(install_dir, 'IsleGlass.exe')
     
     if os.path.normcase(exe_path) != os.path.normcase(target_exe):
-        reply = QMessageBox.question(None, 'Install IsleGlass', 
-                                     'Do you want to install IsleGlass to your PC?\n\nIf you select Yes, it will be added to your startup applications automatically. If you select No, the application will exit.',
-                                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
-        
-        if reply == QMessageBox.StandardButton.Yes:
+        msg = QMessageBox()
+        msg.setIcon(QMessageBox.Icon.Question)
+        msg.setWindowTitle('Install IsleGlass')
+        msg.setText('Install IsleGlass to your PC or run portable?')
+        msg.setInformativeText(
+            'Install copies IsleGlass to %APPDATA%\\IsleGlass and starts it with Windows.\n'
+            'Run Portable launches directly without modifying startup or registry entries.'
+        )
+        install_btn = msg.addButton('Install', QMessageBox.ButtonRole.AcceptRole)
+        portable_btn = msg.addButton('Run Portable', QMessageBox.ButtonRole.ActionRole)
+        cancel_btn = msg.addButton(QMessageBox.StandardButton.Cancel)
+        msg.setDefaultButton(install_btn)
+        msg.exec()
+        clicked = msg.clickedButton()
+
+        if clicked == portable_btn:
+            return
+        if clicked == cancel_btn or clicked is None:
+            sys.exit(0)
+
+        if clicked == install_btn:
             try:
                 if not os.path.exists(install_dir):
                     os.makedirs(install_dir)
@@ -92,22 +113,20 @@ def prompt_install():
                 
                 shutil.copy2(exe_path, target_exe)
                 
-                key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_SET_VALUE)
-                winreg.SetValueEx(key, "IsleGlass", 0, winreg.REG_SZ, f'"{target_exe}"')
-                winreg.CloseKey(key)
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_SET_VALUE) as key:
+                    winreg.SetValueEx(key, "IsleGlass", 0, winreg.REG_SZ, f'"{target_exe}"')
 
                 # Register in Windows Settings > Apps > Installed apps
                 uninstall_path = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\IsleGlass"
-                un_key = winreg.CreateKey(winreg.HKEY_CURRENT_USER, uninstall_path)
-                winreg.SetValueEx(un_key, "DisplayName", 0, winreg.REG_SZ, "IsleGlass")
-                winreg.SetValueEx(un_key, "DisplayIcon", 0, winreg.REG_SZ, target_exe)
-                winreg.SetValueEx(un_key, "DisplayVersion", 0, winreg.REG_SZ, "1.0.0")
-                winreg.SetValueEx(un_key, "Publisher", 0, winreg.REG_SZ, "IsleGlass")
-                file_size_kb = int(os.path.getsize(target_exe) / 1024)
-                winreg.SetValueEx(un_key, "EstimatedSize", 0, winreg.REG_DWORD, file_size_kb)
-                cmd_uninstall = f'cmd.exe /c "taskkill /F /IM IsleGlass.exe & timeout /t 1 & rmdir /S /Q \"{install_dir}\" & reg delete HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run /v IsleGlass /f & reg delete HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\IsleGlass /f"'
-                winreg.SetValueEx(un_key, "UninstallString", 0, winreg.REG_SZ, cmd_uninstall)
-                winreg.CloseKey(un_key)
+                with winreg.CreateKey(winreg.HKEY_CURRENT_USER, uninstall_path) as un_key:
+                    winreg.SetValueEx(un_key, "DisplayName", 0, winreg.REG_SZ, "IsleGlass")
+                    winreg.SetValueEx(un_key, "DisplayIcon", 0, winreg.REG_SZ, target_exe)
+                    winreg.SetValueEx(un_key, "DisplayVersion", 0, winreg.REG_SZ, APP_VERSION)
+                    winreg.SetValueEx(un_key, "Publisher", 0, winreg.REG_SZ, "IsleGlass")
+                    file_size_kb = int(os.path.getsize(target_exe) / 1024)
+                    winreg.SetValueEx(un_key, "EstimatedSize", 0, winreg.REG_DWORD, file_size_kb)
+                    cmd_uninstall = f'cmd.exe /c "taskkill /F /IM IsleGlass.exe & timeout /t 1 & rmdir /S /Q \"{install_dir}\" & reg delete HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run /v IsleGlass /f & reg delete HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\IsleGlass /f"'
+                    winreg.SetValueEx(un_key, "UninstallString", 0, winreg.REG_SZ, cmd_uninstall)
 
                 remove_legacy_install()
                 
@@ -117,9 +136,6 @@ def prompt_install():
             except Exception as e:
                 QMessageBox.critical(None, "Error", f"Failed to install: {e}")
                 sys.exit(1)
-        else:
-            # User refused install
-            sys.exit(0)
 
 def disable_process_power_throttling():
     """Exempts IsleGlass from Windows EcoQoS / Power Throttling so its animations and rendering remain 100% smooth."""
