@@ -1,4 +1,4 @@
-PyQt6>=6.6.0
+PyQt6>=6.12.2
 winsdk>=1.0.0b10
 pygetwindow>=0.0.9
 psutil>=5.9
