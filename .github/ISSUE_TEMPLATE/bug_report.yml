@@ -1,0 +1,49 @@
+name: Bug report
+description: Something is broken or behaves unexpectedly
+labels: [bug]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Include what you expected instead. Screenshots help for visual bugs.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: dropdown
+    id: module
+    attributes:
+      label: Affected module
+      options:
+        - Not sure
+        - Island (window, animation, menu)
+        - Installer / uninstaller
+        - Media
+        - Time
+        - Wi-Fi
+        - Bluetooth
+        - Battery
+        - Camera
+        - Volume / brightness
+        - Lock status
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Windows version, display scaling, and whether you run the exe or from source (with Python version)
+      placeholder: Windows 11 24H2, 150% scaling, source, Python 3.12
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Console output
+      description: If running from source. Remove anything private first.
+      render: text

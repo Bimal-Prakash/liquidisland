@@ -2,7 +2,7 @@ import sys
 import logging
 # pyrefly: ignore [missing-import]
 from PyQt6.QtWidgets import QApplication
-from core.island import LiquidIsland
+from core.island import IsleGlass
 from modules.time_module import TimeModule
 from modules.media_module import MediaModule
 from modules.wifi_module import WifiModule
@@ -29,18 +29,47 @@ def get_resource_path(relative_path):
         return os.path.join(sys._MEIPASS, relative_path)
     return os.path.join(os.path.abspath("."), relative_path)
 
+def remove_legacy_install():
+    """Removes an install made under the app's former name, LiquidIsland, so both don't launch at startup."""
+    import psutil
+    for proc in psutil.process_iter(['name']):
+        try:
+            if (proc.info['name'] or '').lower() == 'liquidisland.exe':
+                proc.kill()
+                proc.wait(timeout=3)
+        except psutil.Error:
+            pass
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_SET_VALUE) as key:
+            winreg.DeleteValue(key, "liquidisland")
+    except OSError:
+        pass
+    try:
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall\LiquidIsland")
+    except OSError:
+        pass
+
+    # Only the exe we installed is deleted; rmdir leaves the folder alone if anything else is in it.
+    legacy_dir = os.path.join(os.getenv('APPDATA'), 'liquidisland')
+    try:
+        os.remove(os.path.join(legacy_dir, 'LiquidIsland.exe'))
+        os.rmdir(legacy_dir)
+    except OSError:
+        pass
+
 def prompt_install():
     if not getattr(sys, 'frozen', False):
         return # Only run if compiled as EXE
         
     exe_path = sys.executable
     appdata = os.getenv('APPDATA')
-    install_dir = os.path.join(appdata, 'liquidisland')
-    target_exe = os.path.join(install_dir, 'LiquidIsland.exe')
+    install_dir = os.path.join(appdata, 'IsleGlass')
+    target_exe = os.path.join(install_dir, 'IsleGlass.exe')
     
     if os.path.normcase(exe_path) != os.path.normcase(target_exe):
-        reply = QMessageBox.question(None, 'Install LiquidIsland', 
-                                     'Do you want to install LiquidIsland to your PC?\n\nIf you select Yes, it will be added to your startup applications automatically. If you select No, the application will exit.',
+        reply = QMessageBox.question(None, 'Install IsleGlass', 
+                                     'Do you want to install IsleGlass to your PC?\n\nIf you select Yes, it will be added to your startup applications automatically. If you select No, the application will exit.',
                                      QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
         
         if reply == QMessageBox.StandardButton.Yes:
@@ -52,7 +81,7 @@ def prompt_install():
                 current_pid = os.getpid()
                 for proc in psutil.process_iter(['pid', 'name']):
                     try:
-                        if proc.info['name'] and proc.info['name'].lower() in ['liquidisland.exe', 'liquidisland']:
+                        if proc.info['name'] and proc.info['name'].lower() in ['isleglass.exe', 'isleglass']:
                             if proc.info['pid'] != current_pid:
                                 proc.kill()
                     except Exception:
@@ -61,23 +90,25 @@ def prompt_install():
                 shutil.copy2(exe_path, target_exe)
                 
                 key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_SET_VALUE)
-                winreg.SetValueEx(key, "liquidisland", 0, winreg.REG_SZ, f'"{target_exe}"')
+                winreg.SetValueEx(key, "IsleGlass", 0, winreg.REG_SZ, f'"{target_exe}"')
                 winreg.CloseKey(key)
 
                 # Register in Windows Settings > Apps > Installed apps
-                uninstall_path = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\LiquidIsland"
+                uninstall_path = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\IsleGlass"
                 un_key = winreg.CreateKey(winreg.HKEY_CURRENT_USER, uninstall_path)
-                winreg.SetValueEx(un_key, "DisplayName", 0, winreg.REG_SZ, "LiquidIsland")
+                winreg.SetValueEx(un_key, "DisplayName", 0, winreg.REG_SZ, "IsleGlass")
                 winreg.SetValueEx(un_key, "DisplayIcon", 0, winreg.REG_SZ, target_exe)
                 winreg.SetValueEx(un_key, "DisplayVersion", 0, winreg.REG_SZ, "1.0.0")
-                winreg.SetValueEx(un_key, "Publisher", 0, winreg.REG_SZ, "LiquidIsland")
+                winreg.SetValueEx(un_key, "Publisher", 0, winreg.REG_SZ, "IsleGlass")
                 file_size_kb = int(os.path.getsize(target_exe) / 1024)
                 winreg.SetValueEx(un_key, "EstimatedSize", 0, winreg.REG_DWORD, file_size_kb)
-                cmd_uninstall = f'cmd.exe /c "taskkill /F /IM LiquidIsland.exe & timeout /t 1 & rmdir /S /Q \"{install_dir}\" & reg delete HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run /v liquidisland /f & reg delete HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\LiquidIsland /f"'
+                cmd_uninstall = f'cmd.exe /c "taskkill /F /IM IsleGlass.exe & timeout /t 1 & rmdir /S /Q \"{install_dir}\" & reg delete HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run /v IsleGlass /f & reg delete HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\IsleGlass /f"'
                 winreg.SetValueEx(un_key, "UninstallString", 0, winreg.REG_SZ, cmd_uninstall)
                 winreg.CloseKey(un_key)
+
+                remove_legacy_install()
                 
-                QMessageBox.information(None, "Success", "Installed successfully! LiquidIsland will now run.")
+                QMessageBox.information(None, "Success", "Installed successfully! IsleGlass will now run.")
                 subprocess.Popen([target_exe])
                 sys.exit(0)
             except Exception as e:
@@ -88,7 +119,7 @@ def prompt_install():
             sys.exit(0)
 
 def disable_process_power_throttling():
-    """Exempts Liquid Island from Windows EcoQoS / Power Throttling so its animations and rendering remain 100% smooth."""
+    """Exempts IsleGlass from Windows EcoQoS / Power Throttling so its animations and rendering remain 100% smooth."""
     try:
         import ctypes
         from ctypes import wintypes
@@ -115,7 +146,7 @@ def main():
     prompt_install()
     app.setQuitOnLastWindowClosed(False)
     
-    island = LiquidIsland()
+    island = IsleGlass()
     
     # Register modules
     island.register_module(TimeModule)

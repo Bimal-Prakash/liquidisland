@@ -7,12 +7,12 @@ import ctypes
 
 class BaseModule:
     """
-    Base class for all LiquidIsland modules/features.
+    Base class for all IsleGlass modules/features.
     """
     
     def __init__(self, island):
         """
-        :param island: Reference to the main LiquidIsland widget, to allow modules to trigger updates.
+        :param island: Reference to the main IsleGlass widget, to allow modules to trigger updates.
         """
         self.island = island
 

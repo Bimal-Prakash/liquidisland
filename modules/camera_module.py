@@ -11,7 +11,7 @@ from core.module import BaseModule
 
 class CameraModule(BaseModule):
     """
-    Camera module for LiquidIsland.
+    Camera module for IsleGlass.
     Detects active webcam usage on Windows, launches Camera app on click,
     or takes a photo when camera is active.
     """

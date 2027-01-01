@@ -21,7 +21,7 @@ import math
 
 class ControlModule(BaseModule):
     """
-    Control Center module for LiquidIsland.
+    Control Center module for IsleGlass.
     Provides draggable sliders for system Volume and screen Brightness.
     """
     def __init__(self, island):

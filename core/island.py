@@ -10,14 +10,14 @@ from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QPropertyAnimation, QRect, QRec
 # pyrefly: ignore [missing-import]
 from PyQt6.QtGui import QPainter, QColor, QPen, QBrush, QLinearGradient, QCursor
 
-class LiquidIsland(QWidget):
+class IsleGlass(QWidget):
     state_changed_signal = pyqtSignal(str)
     popup_requested_signal = pyqtSignal(object, int)
 
     def __init__(self):
         super().__init__()
         self.setWindowFlags(Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
-        self.setWindowTitle("LiquidIsland")
+        self.setWindowTitle("IsleGlass")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setMouseTracking(True)
         
@@ -31,7 +31,9 @@ class LiquidIsland(QWidget):
         
         # pyrefly: ignore [missing-import]
         from PyQt6.QtCore import QSettings
-        self.scroll_sensitivity = int(QSettings("LiquidIsland", "Settings").value("scroll_sensitivity", 37))
+        # Fall back to the setting saved under the app's former name
+        legacy_sensitivity = QSettings("LiquidIsland", "Settings").value("scroll_sensitivity", 37)
+        self.scroll_sensitivity = int(QSettings("IsleGlass", "Settings").value("scroll_sensitivity", legacy_sensitivity))
         
         # Initial geometry
         primary_screen = QApplication.primaryScreen()
@@ -420,7 +422,7 @@ class LiquidIsland(QWidget):
             self.scroll_sensitivity = val
             # pyrefly: ignore [missing-import]
             from PyQt6.QtCore import QSettings
-            QSettings("LiquidIsland", "Settings").setValue("scroll_sensitivity", val)
+            QSettings("IsleGlass", "Settings").setValue("scroll_sensitivity", val)
             
         sens_slider.valueChanged.connect(on_sens_changed)
         
@@ -458,25 +460,25 @@ class LiquidIsland(QWidget):
         import subprocess
         # pyrefly: ignore [missing-import]
         from PyQt6.QtWidgets import QMessageBox
-        reply = QMessageBox.question(self, "Uninstall liquidisland", "Are you sure you want to uninstall?",
+        reply = QMessageBox.question(self, "Uninstall IsleGlass", "Are you sure you want to uninstall?",
                                      QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                      QMessageBox.StandardButton.No)
         if reply == QMessageBox.StandardButton.Yes:
             try:
                 key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_SET_VALUE)
-                winreg.DeleteValue(key, "liquidisland")
+                winreg.DeleteValue(key, "IsleGlass")
                 winreg.CloseKey(key)
             except Exception: pass
             
             try:
-                winreg.DeleteKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall\LiquidIsland")
+                winreg.DeleteKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall\IsleGlass")
             except Exception: pass
 
-            install_dir = os.path.join(os.getenv('APPDATA'), 'liquidisland')
+            install_dir = os.path.join(os.getenv('APPDATA'), 'IsleGlass')
             if os.path.exists(install_dir):
                 subprocess.Popen(f'ping 127.0.0.1 -n 3 > nul & rmdir /s /q "{install_dir}"', shell=True)
                 
-            QMessageBox.information(self, "Uninstalled", "liquidisland has been uninstalled successfully.")
+            QMessageBox.information(self, "Uninstalled", "IsleGlass has been uninstalled successfully.")
             QApplication.quit()
 
     def closeEvent(self, event):

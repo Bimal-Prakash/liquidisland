@@ -24,3 +24,6 @@ debug_log.txt
 
 #ponytail
 AGENTS.md
+
+# Tooling
+.ruff_cache/
