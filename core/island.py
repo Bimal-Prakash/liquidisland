@@ -1,7 +1,10 @@
+import logging
 import os
 import sys
+import time
 import winreg
 import ctypes
+from ctypes import wintypes
 from typing import List, Optional
 # pyrefly: ignore [missing-import]
 from PyQt6.QtWidgets import QApplication, QWidget
@@ -9,6 +12,8 @@ from PyQt6.QtWidgets import QApplication, QWidget
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QPropertyAnimation, QRect, QRectF, QPoint, QEasingCurve
 # pyrefly: ignore [missing-import]
 from PyQt6.QtGui import QPainter, QColor, QPen, QBrush, QLinearGradient, QCursor
+
+LOGGER = logging.getLogger("isleglass.island")
 
 class IsleGlass(QWidget):
     state_changed_signal = pyqtSignal(str)
@@ -18,6 +23,9 @@ class IsleGlass(QWidget):
         super().__init__()
         self.setWindowFlags(Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
         self.setWindowTitle("IsleGlass")
+        icon = QApplication.windowIcon()
+        if not icon.isNull():
+            self.setWindowIcon(icon)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setMouseTracking(True)
         
@@ -31,25 +39,33 @@ class IsleGlass(QWidget):
         
         # pyrefly: ignore [missing-import]
         from PyQt6.QtCore import QSettings
-        # Fall back to settings saved under the app's former name
-        legacy_settings = QSettings("LiquidIsland", "Settings")
         settings = QSettings("IsleGlass", "Settings")
-        legacy_sensitivity = legacy_settings.value("scroll_sensitivity", 37)
-        self.scroll_sensitivity = int(settings.value("scroll_sensitivity", legacy_sensitivity))
-        legacy_mode = legacy_settings.value("appearance_mode", "glass")
-        self.appearance_mode = str(settings.value("appearance_mode", legacy_mode)).lower()
+        self.scroll_sensitivity = int(settings.value("scroll_sensitivity", 37))
+        self.appearance_mode = str(settings.value("appearance_mode", "glass")).lower()
         if self.appearance_mode not in ("glass", "black"):
             self.appearance_mode = "glass"
+        self.auto_hide_fullscreen = bool(settings.value("auto_hide_fullscreen", True, type=bool))
+        self.target_screen_index = int(settings.value("target_screen_index", -1))
+        self.y_pos = max(0, min(48, int(settings.value("y_pos", 10))))
+        self._hidden_for_fullscreen = False
+        self._last_fullscreen_check = 0.0
+        self._settings_dialog = None
+        self._quitting = False
+        self._menu_open = False
         
-        # Initial geometry
+        # Initial geometry & monitor tracking
+        app = QApplication.instance()
+        if app:
+            app.screenAdded.connect(lambda _s: self.reposition_to_top_center())
+            app.screenRemoved.connect(lambda _s: self.reposition_to_top_center())
+            app.aboutToQuit.connect(self._cleanup_modules)
         primary_screen = QApplication.primaryScreen()
         if primary_screen:
             primary_screen.geometryChanged.connect(self.reposition_to_top_center)
             primary_screen.logicalDotsPerInchChanged.connect(self.reposition_to_top_center)
-        screen = primary_screen.geometry() if primary_screen else QRect(0, 0, 1920, 1080)
-        self.center_x = screen.width() // 2
-        self.y_pos = 10
-        self.setGeometry(self.center_x - 60, self.y_pos, 120, self.height_)
+        screen_geo = self._get_target_screen_geometry()
+        self.center_x = screen_geo.left() + (screen_geo.width() // 2)
+        self.setGeometry(self.center_x - 60, screen_geo.top() + self.y_pos, 120, self.height_)
 
         # Animation state
         self.anim_step = 0
@@ -63,8 +79,109 @@ class IsleGlass(QWidget):
         self.accent_color = QColor(0, 255, 204)
         self.update_system_accent_color()
 
+    def _get_target_screen(self):
+        screens = QApplication.screens()
+        idx = getattr(self, 'target_screen_index', -1)
+        if 0 <= idx < len(screens):
+            return screens[idx]
+        return QApplication.primaryScreen()
+
+    def _get_target_screen_geometry(self) -> QRect:
+        scr = self._get_target_screen()
+        return scr.geometry() if scr else QRect(0, 0, 1920, 1080)
+
+    def set_display_position(self, screen_index: int, y_offset: int):
+        # pyrefly: ignore [missing-import]
+        from PyQt6.QtCore import QSettings
+        self.target_screen_index = int(screen_index)
+        self.y_pos = max(0, min(48, int(y_offset)))
+        settings = QSettings("IsleGlass", "Settings")
+        settings.setValue("target_screen_index", self.target_screen_index)
+        settings.setValue("y_pos", self.y_pos)
+        self.reposition_to_top_center()
+
+    def set_auto_hide_fullscreen(self, enabled: bool):
+        # pyrefly: ignore [missing-import]
+        from PyQt6.QtCore import QSettings
+        self.auto_hide_fullscreen = bool(enabled)
+        QSettings("IsleGlass", "Settings").setValue("auto_hide_fullscreen", self.auto_hide_fullscreen)
+        if not self.auto_hide_fullscreen and self._hidden_for_fullscreen:
+            self._hidden_for_fullscreen = False
+            self.show()
+
+    def _is_fullscreen_active(self) -> bool:
+        """Detect fullscreen games/videos/presentations on the target monitor."""
+        try:
+            # 1. Windows Shell notification state: 2=BUSY(fullscreen), 3=RUNNING_D3D_FULL_SCREEN, 4=PRESENTATION_MODE
+            state = ctypes.c_int(0)
+            hr = ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(state))
+            if hr == 0 and state.value in (2, 3, 4):
+                return True
+
+            # 2. Check foreground window rect against target monitor geometry
+            fg = ctypes.windll.user32.GetForegroundWindow()
+            if not fg or int(fg) == int(self.winId()):
+                return False
+            if ctypes.windll.user32.IsIconic(fg):
+                return False
+
+            # Ignore desktop / shell windows
+            cls_buf = ctypes.create_unicode_buffer(64)
+            ctypes.windll.user32.GetClassNameW(fg, cls_buf, 64)
+            if cls_buf.value in ("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"):
+                return False
+
+            rc = wintypes.RECT()
+            if not ctypes.windll.user32.GetWindowRect(fg, ctypes.byref(rc)):
+                return False
+
+            scr = self._get_target_screen()
+            if not scr:
+                return False
+            dpr = scr.devicePixelRatio() or 1.0
+            sgeo = scr.geometry()
+            # Convert logical Qt rect to physical screen coordinates to compare with Win32 GetWindowRect
+            s_left = int(round(sgeo.left() * dpr))
+            s_top = int(round(sgeo.top() * dpr))
+            s_right = int(round((sgeo.left() + sgeo.width()) * dpr))
+            s_bottom = int(round((sgeo.top() + sgeo.height()) * dpr))
+
+            tol = 4
+            return (
+                rc.left <= s_left + tol
+                and rc.top <= s_top + tol
+                and rc.right >= s_right - tol
+                and rc.bottom >= s_bottom - tol
+            )
+        except Exception:
+            return False
+
     def closeEvent(self, event):
-        event.ignore()
+        if getattr(self, '_quitting', False):
+            self._cleanup_modules()
+            event.accept()
+        else:
+            event.ignore()
+
+    def quit_app(self):
+        self._quitting = True
+        self._cleanup_modules()
+        try:
+            if self._settings_dialog is not None:
+                self._settings_dialog.close()
+        except Exception:
+            pass
+        self.close()
+        app = QApplication.instance()
+        if app:
+            app.quit()
+
+    def _cleanup_modules(self):
+        for mod in self.modules:
+            try:
+                mod.on_stop()
+            except Exception as exc:
+                LOGGER.warning("Error stopping module %s: %s", mod.__class__.__name__, exc)
 
     def show_module_popup(self, module, duration_ms: int = 3000):
         if hasattr(self, 'cycle_list') and module in self.cycle_list:
@@ -144,11 +261,25 @@ class IsleGlass(QWidget):
             pass
 
     def update_animation(self):
-        import time
         self.anim_step += 1
         
         if self.anim_step % 50 == 0:
             self.update_system_accent_color()
+
+        now_m = time.monotonic()
+        if self.auto_hide_fullscreen and (now_m - self._last_fullscreen_check) >= 0.35:
+            self._last_fullscreen_check = now_m
+            fs_active = self._is_fullscreen_active()
+            if fs_active and not self._hidden_for_fullscreen:
+                self._hidden_for_fullscreen = True
+                self.hide()
+                return
+            elif not fs_active and self._hidden_for_fullscreen:
+                self._hidden_for_fullscreen = False
+                self.show()
+
+        if self._hidden_for_fullscreen:
+            return
             
         # Do not switch active module while a popup timer (e.g. LockStatusModule) is currently active
         if not (hasattr(self, 'popup_timer') and self.popup_timer.isActive()):
@@ -163,7 +294,7 @@ class IsleGlass(QWidget):
                 mod.on_tick(self.anim_step)
             
         # Global click detection for dismissal
-        if self.current_state == "mini_player" and not self._is_dragging_active():
+        if self.current_state == "mini_player" and not self._is_dragging_active() and not self._menu_open:
             state = ctypes.windll.user32.GetAsyncKeyState(0x01)
             if state & 0x8000:
                 cursor_pos = QCursor.pos()
@@ -177,7 +308,12 @@ class IsleGlass(QWidget):
             self.geom_anim.stop()
 
         if new_state == "ready":
-            QTimer.singleShot(300, self.show)
+            def _initial_show():
+                if not (self.auto_hide_fullscreen and self._is_fullscreen_active()):
+                    self.show()
+                else:
+                    self._hidden_for_fullscreen = True
+            QTimer.singleShot(300, _initial_show)
             new_state = "idle"
             
         if new_state == "idle":
@@ -204,10 +340,12 @@ class IsleGlass(QWidget):
         else: # mini_player
             target_width, target_height = self.active_module.get_expanded_size()
             
-        scr = self.screen() or QApplication.primaryScreen()
+        scr = self._get_target_screen() or QApplication.primaryScreen()
         screen_geo = scr.availableGeometry() if scr else QRect(0, 0, 1920, 1080)
+        full_geo = scr.geometry() if scr else QRect(0, 0, 1920, 1080)
+        self.center_x = full_geo.left() + (full_geo.width() // 2)
         target_x = max(screen_geo.left(), min(self.center_x - (target_width // 2), screen_geo.right() - target_width + 1))
-        target_y = max(screen_geo.top(), min(self.y_pos, screen_geo.bottom() - target_height + 1))
+        target_y = max(full_geo.top(), min(full_geo.top() + self.y_pos, screen_geo.bottom() - target_height + 1))
         
         self.geom_anim = QPropertyAnimation(self, b"geometry")
         self.geom_anim.setDuration(250)
@@ -527,30 +665,59 @@ class IsleGlass(QWidget):
             lyrics_action.triggered.connect(lambda checked: media_mod.set_live_lyrics_enabled(checked))
             menu.addAction(lyrics_action)
 
+        fs_action = QAction("Auto-hide in Fullscreen", self)
+        fs_action.setCheckable(True)
+        fs_action.setChecked(bool(getattr(self, 'auto_hide_fullscreen', True)))
+        fs_action.triggered.connect(lambda checked: self.set_auto_hide_fullscreen(checked))
+        menu.addAction(fs_action)
+
+        menu.addSeparator()
+        settings_action = QAction("Settings…", self)
+        settings_action.triggered.connect(self.open_settings_dialog)
+        menu.addAction(settings_action)
+
+        logs_action = QAction("Open Logs Folder", self)
+        logs_action.triggered.connect(self.open_logs_folder)
+        menu.addAction(logs_action)
+
+        menu.addSeparator()
         quit_action = QAction("Quit", self)
-        quit_action.triggered.connect(QApplication.quit)
+        quit_action.triggered.connect(self.quit_app)
         
         uninstall_action = QAction("Uninstall", self)
         uninstall_action.triggered.connect(self.uninstall_app)
         
         menu.addAction(quit_action)
-        menu.addSeparator()
         menu.addAction(uninstall_action)
-        menu.exec(pos)
+        self._menu_open = True
+        try:
+            menu.exec(pos)
+        finally:
+            self._menu_open = False
 
-        # Re-center on primary screen resolution or DPI changes
-        primary_screen = QApplication.primaryScreen()
-        if primary_screen:
-            primary_screen.geometryChanged.connect(self.reposition_to_top_center)
+    def open_settings_dialog(self):
+        from core.settings_dialog import IsleGlassSettingsDialog
+        if self._settings_dialog is None:
+            self._settings_dialog = IsleGlassSettingsDialog(self)
+        self._settings_dialog.show()
+        self._settings_dialog.raise_()
+        self._settings_dialog.activateWindow()
+
+    def open_logs_folder(self):
+        try:
+            from core.logging_setup import get_log_dir
+            os.startfile(str(get_log_dir()))
+        except Exception as exc:
+            LOGGER.warning("Failed to open logs folder: %s", exc)
 
     def reposition_to_top_center(self):
         try:
-            screen = QApplication.primaryScreen().geometry()
-            self.center_x = screen.width() // 2
+            screen = self._get_target_screen_geometry()
+            self.center_x = screen.left() + (screen.width() // 2)
             current_w = self.width()
-            self.move(self.center_x - current_w // 2, self.y_pos)
-        except Exception:
-            pass
+            self.move(self.center_x - current_w // 2, screen.top() + self.y_pos)
+        except Exception as exc:
+            LOGGER.warning("Reposition failed: %s", exc)
 
     def uninstall_app(self):
         import subprocess
@@ -575,9 +742,4 @@ class IsleGlass(QWidget):
                 subprocess.Popen(f'ping 127.0.0.1 -n 3 > nul & rmdir /s /q "{install_dir}"', shell=True)
                 
             QMessageBox.information(self, "Uninstalled", "IsleGlass has been uninstalled successfully.")
-            QApplication.quit()
-
-    def closeEvent(self, event):
-        for mod in self.modules:
-            mod.on_stop()
-        super().closeEvent(event)
+            self.quit_app()

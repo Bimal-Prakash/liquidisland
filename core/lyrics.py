@@ -5,6 +5,8 @@ from __future__ import annotations
 import bisect
 import json
 import logging
+import os
+from pathlib import Path
 import re
 import threading
 import time
@@ -14,10 +16,10 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Any, Callable
 
-LOGGER = logging.getLogger("liquidisland.lyrics")
+LOGGER = logging.getLogger("isleglass.lyrics")
 
 LRCLIB_BASE_URL = "https://lrclib.net/api"
-_HEADERS = {"User-Agent": "LiquidIsland/1.0 (https://github.com/liquidisland)"}
+_HEADERS = {"User-Agent": "IsleGlass/1.0"}
 
 _TIMESTAMP_RE = re.compile(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]")
 _FEAT_PAREN_RE = re.compile(
@@ -152,6 +154,69 @@ def _http_get_json(url: str, params: dict[str, Any], timeout_s: float) -> tuple[
         return 0, None
 
 
+def _safe_filename_stem(text: str) -> str:
+    cleaned = re.sub(r'[\\/:*?"<>|]+', "", (text or "").strip())
+    return " ".join(cleaned.split()).lower()
+
+
+def find_local_lrc_record(
+    title: str,
+    artist: str,
+    local_dir: str,
+    *,
+    norm_key: str,
+) -> LyricsRecord | None:
+    """Search `local_dir` for matching `.lrc` files before hitting the network."""
+    if not local_dir or not title:
+        return None
+    root = Path(os.path.expanduser(local_dir))
+    if not root.is_dir():
+        return None
+
+    clean_t, clean_a = clean_track_and_artist(title, artist)
+    t_variants = {_safe_filename_stem(title), _safe_filename_stem(clean_t)} - {""}
+    a_variants = {_safe_filename_stem(artist), _safe_filename_stem(clean_a)} - {""}
+
+    candidate_names: set[str] = set()
+    for tv in t_variants:
+        candidate_names.add(f"{tv}.lrc")
+        for av in a_variants:
+            candidate_names.add(f"{av} - {tv}.lrc")
+            candidate_names.add(f"{tv} - {av}.lrc")
+
+    try:
+        for entry in root.iterdir():
+            if not entry.is_file() or entry.suffix.lower() != ".lrc":
+                continue
+            if entry.name.lower() in candidate_names:
+                raw_text = entry.read_text(encoding="utf-8", errors="replace")
+                parsed = parse_lrc(raw_text)
+                if parsed:
+                    return LyricsRecord(
+                        key=norm_key,
+                        status="synced",
+                        synced_lines=tuple(parsed),
+                        timestamps=tuple(ts for ts, _ in parsed),
+                        plain_lines=tuple(ln for _, ln in parsed if ln and ln != "• • •"),
+                        fetched_at=time.monotonic(),
+                        source="local",
+                    )
+                plain = tuple(ln.strip() for ln in raw_text.splitlines() if ln.strip())
+                if plain:
+                    return LyricsRecord(
+                        key=norm_key,
+                        status="plain",
+                        synced_lines=(),
+                        timestamps=(),
+                        plain_lines=plain,
+                        fetched_at=time.monotonic(),
+                        source="local",
+                    )
+    except Exception as exc:
+        LOGGER.debug("Local LRC lookup failed in %s: %s", root, exc)
+    return None
+
+
 def fetch_lyrics_record(
     title: str,
     artist: str,
@@ -159,8 +224,10 @@ def fetch_lyrics_record(
     album: str = "",
     duration_s: float = 0.0,
     timeout_s: float = 5.0,
+    local_dir: str = "",
+    source_mode: str = "hybrid",
 ) -> LyricsRecord:
-    """Query LRCLIB synchronously for timestamped or plain lyrics matching a track."""
+    """Resolve synced/plain lyrics from local `.lrc` files and/or LRCLIB."""
     raw_t = " ".join((title or "").split())
     raw_a = " ".join((artist or "").split())
     clean_t, clean_a = clean_track_and_artist(raw_t, raw_a)
@@ -168,6 +235,14 @@ def fetch_lyrics_record(
 
     if not raw_t:
         return LyricsRecord(norm_key, "none", (), (), (), time.monotonic())
+
+    if local_dir:
+        local_rec = find_local_lrc_record(raw_t, raw_a, local_dir, norm_key=norm_key)
+        if local_rec is not None:
+            return local_rec
+
+    if source_mode == "local":
+        return LyricsRecord(norm_key, "none", (), (), (), time.monotonic(), source="local")
 
     attempts: list[dict[str, Any]] = []
     p1: dict[str, Any] = {"track_name": raw_t, "artist_name": raw_a}
@@ -245,13 +320,27 @@ class LyricsManager:
         on_update: Callable[[], None] | None = None,
         fetcher: Callable[..., LyricsRecord] = fetch_lyrics_record,
         max_cache: int = 32,
+        source_mode: str = "hybrid",
+        local_dir: str = "",
     ) -> None:
         self._lock = threading.RLock()
         self._on_update = on_update
         self._fetcher = fetcher
         self._max_cache = max_cache
+        self._source_mode = source_mode if source_mode in ("hybrid", "local") else "hybrid"
+        self._local_dir = local_dir
         self._cache: dict[str, LyricsRecord] = {}
         self._in_flight: set[str] = set()
+
+    def set_source_config(self, source_mode: str, local_dir: str = "") -> None:
+        mode = source_mode if source_mode in ("hybrid", "local") else "hybrid"
+        ldir = (local_dir or "").strip()
+        with self._lock:
+            if mode != self._source_mode or ldir != self._local_dir:
+                self._source_mode = mode
+                self._local_dir = ldir
+                self._cache.clear()
+                self._in_flight.clear()
 
     @staticmethod
     def track_key(title: str, artist: str) -> str:
@@ -268,14 +357,28 @@ class LyricsManager:
         album: str,
         duration_s: float,
     ) -> None:
+        with self._lock:
+            mode = self._source_mode
+            local_dir = self._local_dir
+
         def _worker() -> None:
             try:
-                rec = self._fetcher(
-                    title,
-                    artist,
-                    album=album,
-                    duration_s=duration_s,
-                )
+                if self._fetcher is fetch_lyrics_record:
+                    rec = self._fetcher(
+                        title,
+                        artist,
+                        album=album,
+                        duration_s=duration_s,
+                        local_dir=local_dir,
+                        source_mode=mode,
+                    )
+                else:
+                    rec = self._fetcher(
+                        title,
+                        artist,
+                        album=album,
+                        duration_s=duration_s,
+                    )
             except Exception:
                 rec = LyricsRecord(key, "none", (), (), (), time.monotonic())
             with self._lock:
@@ -290,7 +393,7 @@ class LyricsManager:
                 except Exception:
                     pass
 
-        threading.Thread(target=_worker, name="liquidisland-lyrics-fetch", daemon=True).start()
+        threading.Thread(target=_worker, name="isleglass-lyrics-fetch", daemon=True).start()
 
     def get_snapshot(
         self,

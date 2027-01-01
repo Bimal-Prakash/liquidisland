@@ -228,12 +228,11 @@ class BatteryModule(BaseModule):
             if new_state:
                 # 1. Dim brightness to 30% to conserve display power
                 try:
-                    # pyrefly: ignore [missing-import]
-                    import screen_brightness_control as sbc
-                    cb = sbc.get_brightness()
-                    if cb:
-                        self._prev_brightness = cb[0]
-                    sbc.set_brightness(30)
+                    from modules.control_module import _read_display_brightness, _write_display_brightness
+                    cb = _read_display_brightness()
+                    if cb is not None:
+                        self._prev_brightness = cb
+                    _write_display_brightness(30)
                 except Exception:
                     pass
 
@@ -257,10 +256,9 @@ class BatteryModule(BaseModule):
             else:
                 # 1. Restore screen brightness
                 try:
-                    # pyrefly: ignore [missing-import]
-                    import screen_brightness_control as sbc
+                    from modules.control_module import _write_display_brightness
                     target_b = getattr(self, '_prev_brightness', 80)
-                    sbc.set_brightness(target_b)
+                    _write_display_brightness(int(target_b))
                 except Exception:
                     pass
 
@@ -274,8 +272,5 @@ class BatteryModule(BaseModule):
                 # 3. Restore active power scheme
                 target_plan = getattr(self, '_prev_power_scheme', off_overlay)
                 subprocess.run(['powercfg', '/setactive', target_plan], capture_output=True, creationflags=NO_WINDOW)
-
-            if hasattr(self.island, 'update'):
-                self.island.update()
         except Exception:
             pass

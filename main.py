@@ -1,7 +1,9 @@
+import signal
 import sys
 import logging
 # pyrefly: ignore [missing-import]
 from PyQt6.QtWidgets import QApplication
+from core.logging_setup import setup_logging
 from core.island import IsleGlass
 from modules.time_module import TimeModule
 from modules.media_module import MediaModule
@@ -12,8 +14,7 @@ from modules.camera_module import CameraModule
 from modules.control_module import ControlModule
 from modules.lock_status_module import LockStatusModule
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s [UI Wrapper] %(message)s")
-logging.getLogger("screen_brightness_control").setLevel(logging.CRITICAL)
+setup_logging(level=logging.INFO)
 
 import os
 import shutil
@@ -139,9 +140,20 @@ def disable_process_power_throttling():
     except Exception:
         pass
 
+def set_windows_app_id():
+    """Assign an explicit AppUserModelID so Windows taskbar shows IsleGlass's icon instead of python.exe."""
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("IsleGlass.App.1")
+    except Exception:
+        pass
+
 def main():
+    set_windows_app_id()
     disable_process_power_throttling()
     app = QApplication(sys.argv)
+    app.setApplicationName("IsleGlass")
+    app.setApplicationDisplayName("IsleGlass")
     app.setWindowIcon(QIcon(get_resource_path('icon.ico')))
     prompt_install()
     app.setQuitOnLastWindowClosed(False)
@@ -157,7 +169,9 @@ def main():
     island.register_module(CameraModule)
     island.register_module(ControlModule)
     island.register_module(LockStatusModule)
-    
+
+    signal.signal(signal.SIGINT, lambda *_: island.quit_app())
+
     island.state_changed_signal.emit("ready")
     island.show()
     island.raise_()

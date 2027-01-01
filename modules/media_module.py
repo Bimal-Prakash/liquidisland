@@ -3,12 +3,15 @@ import math
 import threading
 import asyncio
 import ctypes
+import logging
 # pyrefly: ignore [missing-import]
 from PyQt6.QtGui import QPainter, QColor, QFont, QBrush, QTransform, QImage, QPixmap, QPolygon, QPen, QFontMetrics
 # pyrefly: ignore [missing-import]
 from PyQt6.QtCore import QRect, QRectF, Qt, QPoint, QSettings
 from core.module import BaseModule
 from core.lyrics import LyricsManager
+
+LOGGER = logging.getLogger("isleglass.media")
 
 try:
     # pyrefly: ignore [missing-import]
@@ -41,13 +44,21 @@ class MediaModule(BaseModule):
         self.poll_thread = None
         self._running = False
 
-        # Live synced lyrics state (LRCLIB)
-        legacy_lyrics = QSettings("LiquidIsland", "Settings").value("live_lyrics_enabled", True, type=bool)
+        # Live synced lyrics state (LRCLIB + optional local .lrc folder)
+        settings = QSettings("IsleGlass", "Settings")
         self.live_lyrics_enabled = bool(
-            QSettings("IsleGlass", "Settings").value("live_lyrics_enabled", legacy_lyrics, type=bool)
+            settings.value("live_lyrics_enabled", True, type=bool)
         )
+        self.lyrics_source_mode = str(settings.value("lyrics_source_mode", "hybrid")).lower()
+        if self.lyrics_source_mode not in ("hybrid", "local"):
+            self.lyrics_source_mode = "hybrid"
+        self.lyrics_local_dir = str(settings.value("lyrics_local_dir", "") or "")
         self.lyrics_stage = False
-        self._lyrics = LyricsManager(on_update=self._on_lyrics_update)
+        self._lyrics = LyricsManager(
+            on_update=self._on_lyrics_update,
+            source_mode=self.lyrics_source_mode,
+            local_dir=self.lyrics_local_dir,
+        )
         self._lyric_anim_key = (-1, "")
         self._lyric_anim_start_t = 0.0
         self._lyric_anim_duration_s = 0.22
@@ -67,6 +78,19 @@ class MediaModule(BaseModule):
 
     def _on_lyrics_update(self):
         self._lyrics_dirty = True
+
+    def set_lyrics_source_config(self, source_mode: str, local_dir: str = ""):
+        mode = source_mode if source_mode in ("hybrid", "local") else "hybrid"
+        ldir = (local_dir or "").strip()
+        settings = QSettings("IsleGlass", "Settings")
+        settings.setValue("lyrics_source_mode", mode)
+        settings.setValue("lyrics_local_dir", ldir)
+        self.lyrics_source_mode = mode
+        self.lyrics_local_dir = ldir
+        self._lyrics.set_source_config(mode, ldir)
+        if self.media_title and self.live_lyrics_enabled:
+            self._get_lyrics_snapshot(trigger_fetch=True)
+        self._sync_expanded_geometry()
 
     def set_live_lyrics_enabled(self, enabled: bool):
         self.live_lyrics_enabled = bool(enabled)
@@ -794,36 +818,10 @@ class MediaModule(BaseModule):
                                     target_win.restore()
                                 ctypes.windll.user32.ShowWindow(target_win._hWnd, 9)
                                 ctypes.windll.user32.SetForegroundWindow(target_win._hWnd)
-                                
-                                # If it's a web browser and the currently active tab title is not the media tab, use Tab Search (Ctrl+Shift+A)
-                                is_browser = any(b in app_name or b in target_win.title.lower() for b in ['chrome', 'edge', 'firefox', 'brave', 'opera'])
-                                if is_browser and clean_words and not any(w in target_win.title.lower() for w in clean_words):
-                                    time.sleep(0.15)
-                                    # Send Ctrl+Shift+A (Chrome/Edge Tab Search)
-                                    ctypes.windll.user32.keybd_event(0x11, 0, 0, 0) # Ctrl
-                                    ctypes.windll.user32.keybd_event(0x10, 0, 0, 0) # Shift
-                                    ctypes.windll.user32.keybd_event(0x41, 0, 0, 0) # A
-                                    time.sleep(0.05)
-                                    ctypes.windll.user32.keybd_event(0x41, 0, 2, 0)
-                                    ctypes.windll.user32.keybd_event(0x10, 0, 2, 0)
-                                    ctypes.windll.user32.keybd_event(0x11, 0, 2, 0)
-                                    time.sleep(0.15)
-                                    
-                                    # Type the track keyword into tab search
-                                    search_query = clean_words[0]
-                                    for char in search_query:
-                                        vk = ctypes.windll.user32.VkKeyScanW(ord(char)) & 0xFF
-                                        if vk > 0:
-                                            ctypes.windll.user32.keybd_event(vk, 0, 0, 0)
-                                            ctypes.windll.user32.keybd_event(vk, 0, 2, 0)
-                                    time.sleep(0.1)
-                                    # Press Enter to select the matching tab!
-                                    ctypes.windll.user32.keybd_event(0x0D, 0, 0, 0) # Enter
-                                    ctypes.windll.user32.keybd_event(0x0D, 0, 2, 0)
-                            except Exception:
-                                pass
-                    except Exception:
-                        pass
+                            except Exception as exc:
+                                LOGGER.debug("Failed focusing media window: %s", exc)
+                    except Exception as exc:
+                        LOGGER.debug("Window lookup failed: %s", exc)
                 threading.Thread(target=focus_app, daemon=True).start()
                 return
 
