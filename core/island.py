@@ -31,9 +31,15 @@ class IsleGlass(QWidget):
         
         # pyrefly: ignore [missing-import]
         from PyQt6.QtCore import QSettings
-        # Fall back to the setting saved under the app's former name
-        legacy_sensitivity = QSettings("LiquidIsland", "Settings").value("scroll_sensitivity", 37)
-        self.scroll_sensitivity = int(QSettings("IsleGlass", "Settings").value("scroll_sensitivity", legacy_sensitivity))
+        # Fall back to settings saved under the app's former name
+        legacy_settings = QSettings("LiquidIsland", "Settings")
+        settings = QSettings("IsleGlass", "Settings")
+        legacy_sensitivity = legacy_settings.value("scroll_sensitivity", 37)
+        self.scroll_sensitivity = int(settings.value("scroll_sensitivity", legacy_sensitivity))
+        legacy_mode = legacy_settings.value("appearance_mode", "glass")
+        self.appearance_mode = str(settings.value("appearance_mode", legacy_mode)).lower()
+        if self.appearance_mode not in ("glass", "black"):
+            self.appearance_mode = "glass"
         
         # Initial geometry
         primary_screen = QApplication.primaryScreen()
@@ -176,6 +182,9 @@ class IsleGlass(QWidget):
             
         if new_state == "idle":
             self.current_slot = 0
+            for mod in self.modules:
+                if getattr(mod, 'lyrics_stage', False):
+                    mod.lyrics_stage = False
             if hasattr(self, 'cycle_list'):
                 self.active_module = self.get_active_module()
             
@@ -201,41 +210,74 @@ class IsleGlass(QWidget):
         self.geom_anim.setEndValue(QRect(target_x, target_y, target_width, target_height))
         self.geom_anim.start()
 
+    def _get_corner_radius(self, rect: QRect) -> float:
+        max_r = min(rect.width(), rect.height()) / 2.0
+        if self.current_state == "idle":
+            return max_r
+        # True Dynamic Island rounded-rectangle radius (never a giant oval pill when expanded)
+        if getattr(self.active_module, 'lyrics_stage', False):
+            return min(max_r, 30.0)
+        return min(max_r, 28.0)
+
+    def set_appearance_mode(self, mode: str):
+        mode = "black" if str(mode).lower() == "black" else "glass"
+        self.appearance_mode = mode
+        # pyrefly: ignore [missing-import]
+        from PyQt6.QtCore import QSettings
+        QSettings("IsleGlass", "Settings").setValue("appearance_mode", mode)
+        self.update()
+
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = self.rect()
-        radius = min(rect.width(), rect.height()) // 2
+        radius = self._get_corner_radius(rect)
+        rect_f = QRectF(rect)
         
-        # Liquid Background
-        bg_gradient = QLinearGradient(0, 0, 0, rect.height())
-        bg_gradient.setColorAt(0.0, QColor(20, 20, 25, 80))
-        bg_gradient.setColorAt(1.0, QColor(0, 0, 5, 140))
-        painter.setBrush(QBrush(bg_gradient))
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.drawRoundedRect(rect, radius, radius)
-        
-        gloss_gradient = QLinearGradient(0, 0, 0, rect.height())
-        gloss_gradient.setColorAt(0.0, QColor(255, 255, 255, 90))
-        gloss_gradient.setColorAt(0.3, QColor(255, 255, 255, 15))
-        gloss_gradient.setColorAt(0.4, QColor(255, 255, 255, 0))
-        gloss_gradient.setColorAt(0.8, QColor(255, 255, 255, 0))
-        gloss_gradient.setColorAt(1.0, QColor(255, 255, 255, 50))
-        painter.setBrush(QBrush(gloss_gradient))
-        painter.drawRoundedRect(rect, radius, radius)
-        
-        pen_gradient = QLinearGradient(0, 0, 0, rect.height())
-        pen_gradient.setColorAt(0.0, QColor(255, 255, 255, 180))
-        pen_gradient.setColorAt(0.5, QColor(255, 255, 255, 40))
-        pen_gradient.setColorAt(1.0, QColor(255, 255, 255, 100))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(QPen(QBrush(pen_gradient), 1.5))
-        painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), radius, radius)
+        if getattr(self, 'appearance_mode', 'glass') == "black":
+            # Sleek OLED Black Dynamic Island
+            bg_gradient = QLinearGradient(0, 0, 0, rect.height())
+            bg_gradient.setColorAt(0.0, QColor(14, 14, 18, 255))
+            bg_gradient.setColorAt(0.35, QColor(5, 5, 8, 255))
+            bg_gradient.setColorAt(1.0, QColor(2, 2, 4, 255))
+            painter.setBrush(QBrush(bg_gradient))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawRoundedRect(rect_f, radius, radius)
+
+            # Subtle hairline border
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(QColor(255, 255, 255, 38), 1.0))
+            painter.drawRoundedRect(rect_f.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
+        else:
+            # Liquid Glass Background
+            bg_gradient = QLinearGradient(0, 0, 0, rect.height())
+            bg_gradient.setColorAt(0.0, QColor(20, 20, 25, 80))
+            bg_gradient.setColorAt(1.0, QColor(0, 0, 5, 140))
+            painter.setBrush(QBrush(bg_gradient))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawRoundedRect(rect_f, radius, radius)
+            
+            gloss_gradient = QLinearGradient(0, 0, 0, rect.height())
+            gloss_gradient.setColorAt(0.0, QColor(255, 255, 255, 90))
+            gloss_gradient.setColorAt(0.3, QColor(255, 255, 255, 15))
+            gloss_gradient.setColorAt(0.4, QColor(255, 255, 255, 0))
+            gloss_gradient.setColorAt(0.8, QColor(255, 255, 255, 0))
+            gloss_gradient.setColorAt(1.0, QColor(255, 255, 255, 50))
+            painter.setBrush(QBrush(gloss_gradient))
+            painter.drawRoundedRect(rect_f, radius, radius)
+            
+            pen_gradient = QLinearGradient(0, 0, 0, rect.height())
+            pen_gradient.setColorAt(0.0, QColor(255, 255, 255, 180))
+            pen_gradient.setColorAt(0.5, QColor(255, 255, 255, 40))
+            pen_gradient.setColorAt(1.0, QColor(255, 255, 255, 100))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(QBrush(pen_gradient), 1.5))
+            painter.drawRoundedRect(rect_f.adjusted(1.0, 1.0, -1.0, -1.0), radius, radius)
         
         # pyrefly: ignore [missing-import]
         from PyQt6.QtGui import QPainterPath
         clip_path = QPainterPath()
-        clip_path.addRoundedRect(QRectF(rect), radius, radius)
+        clip_path.addRoundedRect(rect_f, radius, radius)
         painter.setClipPath(clip_path)
 
         if self.active_module:
@@ -253,8 +295,8 @@ class IsleGlass(QWidget):
                 dot_cy = rect.height() / 2
             else:
                 # Occupies the exact slot of the expanded equalizer
-                dot_cx = rect.width() - 70
-                dot_cy = 40
+                dot_cx = rect.width() - 28
+                dot_cy = 25 if getattr(self.active_module, 'lyrics_stage', False) else 36
             
             # Outer glow
             painter.setPen(Qt.PenStyle.NoPen)
@@ -295,7 +337,11 @@ class IsleGlass(QWidget):
     def leaveEvent(self, event):
         super().leaveEvent(event)
         if self.active_module:
-            if getattr(self.active_module, 'dragging_vol', False) or getattr(self.active_module, 'dragging_bright', False):
+            if (
+                getattr(self.active_module, 'dragging_vol', False)
+                or getattr(self.active_module, 'dragging_bright', False)
+                or getattr(self.active_module, 'lyrics_stage', False)
+            ):
                 return
         if self.current_state == "mini_player":
             self.state_changed_signal.emit("idle")
@@ -431,6 +477,38 @@ class IsleGlass(QWidget):
         sens_menu.addAction(sens_action)
         
         menu.addMenu(sens_menu)
+
+        # Appearance mode: Glass or Black
+        # pyrefly: ignore [missing-import]
+        from PyQt6.QtGui import QActionGroup
+        menu.addSeparator()
+        mode_group = QActionGroup(menu)
+        mode_group.setExclusive(True)
+
+        glass_action = QAction("Glass", self)
+        glass_action.setCheckable(True)
+        glass_action.setChecked(getattr(self, 'appearance_mode', 'glass') == "glass")
+        glass_action.triggered.connect(lambda: self.set_appearance_mode("glass"))
+
+        black_action = QAction("Black", self)
+        black_action.setCheckable(True)
+        black_action.setChecked(getattr(self, 'appearance_mode', 'glass') == "black")
+        black_action.triggered.connect(lambda: self.set_appearance_mode("black"))
+
+        mode_group.addAction(glass_action)
+        mode_group.addAction(black_action)
+        menu.addAction(glass_action)
+        menu.addAction(black_action)
+        menu.addSeparator()
+
+        media_mod = next((m for m in self.modules if m.__class__.__name__ == 'MediaModule'), None)
+        if media_mod is not None and hasattr(media_mod, 'set_live_lyrics_enabled'):
+            lyrics_action = QAction("Live Lyrics in Island", self)
+            lyrics_action.setCheckable(True)
+            lyrics_action.setChecked(bool(getattr(media_mod, 'live_lyrics_enabled', True)))
+            lyrics_action.triggered.connect(lambda checked: media_mod.set_live_lyrics_enabled(checked))
+            menu.addAction(lyrics_action)
+
         quit_action = QAction("Quit", self)
         quit_action.triggered.connect(QApplication.quit)
         
