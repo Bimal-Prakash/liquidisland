@@ -455,6 +455,44 @@ class IslandAndModuleTests(unittest.TestCase):
         self.assertIsInstance(island._layer[0], ControlModule)
         self.assertIsInstance(island._prev_layer[0], TimeModule)
 
+    def test_dialogs_stay_topmost_and_below_expanded_island(self):
+        from PySide6.QtCore import QRect, Qt
+        from PySide6.QtWidgets import QMessageBox
+
+        island = self._make_island()
+        island.current_state = "mini_player"
+        fake_scr = unittest.mock.MagicMock()
+        fake_scr.availableGeometry.return_value = QRect(0, 0, 1920, 1040)
+        vis_rect = QRect(726, 0, 468, 182)
+
+        with (
+            patch.object(island, "_get_target_screen", return_value=fake_scr),
+            patch.object(island, "visible_geometry", return_value=vis_rect),
+            patch.object(island, "_bring_dialog_to_front") as mock_front,
+        ):
+            box = QMessageBox(None)
+            box.setText("Confirm?")
+            island._position_dialog_below_island(box, force_size=True)
+            self.assertTrue(bool(box.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
+            self.assertGreaterEqual(box.y(), vis_rect.bottom() + 18)
+
+            island.open_settings_dialog()
+            dlg = island._settings_dialog
+            try:
+                self.assertIsNotNone(dlg)
+                self.assertIsNone(dlg.parent())
+                self.assertTrue(bool(dlg.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
+                self.assertGreaterEqual(dlg.y(), vis_rect.bottom() + 18)
+                mock_front.assert_called_once_with(dlg)
+            finally:
+                if dlg is not None:
+                    dlg.close()
+
+        island._dialog_open = True
+        with patch.object(island, "_shape_contains_cursor", return_value=False):
+            island._on_leave_timeout()
+        self.assertEqual(island.current_state, "mini_player")
+
 
 if __name__ == "__main__":
     unittest.main()

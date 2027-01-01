@@ -28,6 +28,18 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 # pyrefly: ignore [missing-import]
 from PySide6.QtGui import QIcon
 
+def _show_foreground_box(box):
+    try:
+        from PySide6.QtCore import Qt
+        box.setWindowFlags(box.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
+    except Exception:
+        pass
+    box.show()
+    box.raise_()
+    box.activateWindow()
+    return box.exec()
+
+
 def get_resource_path(relative_path):
     if hasattr(sys, '_MEIPASS'):
         return os.path.join(sys._MEIPASS, relative_path)
@@ -88,7 +100,7 @@ def prompt_install():
         portable_btn = msg.addButton('Run Portable', QMessageBox.ButtonRole.ActionRole)
         cancel_btn = msg.addButton(QMessageBox.StandardButton.Cancel)
         msg.setDefaultButton(install_btn)
-        msg.exec()
+        _show_foreground_box(msg)
         clicked = msg.clickedButton()
 
         if clicked == portable_btn:
@@ -130,11 +142,19 @@ def prompt_install():
 
                 remove_legacy_install()
                 
-                QMessageBox.information(None, "Success", "Installed successfully! IsleGlass will now run.")
+                ok_box = QMessageBox()
+                ok_box.setIcon(QMessageBox.Icon.Information)
+                ok_box.setWindowTitle("Success")
+                ok_box.setText("Installed successfully! IsleGlass will now run.")
+                _show_foreground_box(ok_box)
                 subprocess.Popen([target_exe])
                 sys.exit(0)
             except Exception as e:
-                QMessageBox.critical(None, "Error", f"Failed to install: {e}")
+                err_box = QMessageBox()
+                err_box.setIcon(QMessageBox.Icon.Critical)
+                err_box.setWindowTitle("Error")
+                err_box.setText(f"Failed to install: {e}")
+                _show_foreground_box(err_box)
                 sys.exit(1)
 
 def disable_process_power_throttling():

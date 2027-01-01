@@ -102,6 +102,7 @@ class IsleGlass(QWidget):
         self._settings_dialog = None
         self._quitting = False
         self._menu_open = False
+        self._dialog_open = False
         self._share_ui_open = False
         self._pinned_expanded = False
         self._hard_locked = False
@@ -581,6 +582,7 @@ class IsleGlass(QWidget):
             and not self._share_ui_open
             and not self._is_dragging_active()
             and not self._menu_open
+            and not getattr(self, '_dialog_open', False)
         ):
             state = ctypes.windll.user32.GetAsyncKeyState(0x01)
             if state & 0x8000:
@@ -970,7 +972,7 @@ class IsleGlass(QWidget):
             self.leave_timer.start()
 
     def _on_leave_timeout(self):
-        if self._menu_open or self._shape_contains_cursor():
+        if self._menu_open or getattr(self, '_dialog_open', False) or self._shape_contains_cursor():
             return
         if self.active_module:
             if (
@@ -1087,12 +1089,12 @@ class IsleGlass(QWidget):
         '''
 
         menu = QMenu(self)
-        menu.setWindowFlags(menu.windowFlags() | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)
+        menu.setWindowFlags(menu.windowFlags() | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint | Qt.WindowType.WindowStaysOnTopHint)
         menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         menu.setStyleSheet(glass_style)
 
         sens_menu = QMenu("Sensitivity", self)
-        sens_menu.setWindowFlags(sens_menu.windowFlags() | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)
+        sens_menu.setWindowFlags(sens_menu.windowFlags() | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint | Qt.WindowType.WindowStaysOnTopHint)
         sens_menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         sens_menu.setStyleSheet(glass_style)
         
@@ -1194,13 +1196,62 @@ class IsleGlass(QWidget):
             if self.current_state == "mini_player":
                 self.leave_timer.start()
 
+    def _position_dialog_below_island(self, dialog, *, force_size: bool = False):
+        """Ensure dialogs always sit in the foreground above IsleGlass and clear below the island."""
+        from PySide6.QtCore import Qt
+        dialog.setWindowFlags(dialog.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
+        if force_size:
+            dialog.adjustSize()
+        scr = self._get_target_screen() or QApplication.primaryScreen()
+        avail = scr.availableGeometry() if scr else QRect(0, 0, 1920, 1080)
+        vis = self.visible_geometry()
+
+        dw = max(dialog.width(), dialog.sizeHint().width(), 320)
+        dh = max(dialog.height(), dialog.sizeHint().height(), 120)
+        if dialog.maximumHeight() < 16777215:
+            dh = min(dh, dialog.maximumHeight())
+
+        tx = max(avail.left() + 8, min(vis.center().x() - dw // 2, avail.right() - dw - 8))
+        below_y = vis.bottom() + 18
+        if below_y + dh <= avail.bottom() - 8:
+            ty = below_y
+        else:
+            ty = max(avail.top() + 8, avail.bottom() - dh - 12)
+        dialog.move(tx, ty)
+
+    @staticmethod
+    def _bring_dialog_to_front(dialog):
+        try:
+            dialog.raise_()
+            dialog.activateWindow()
+            hwnd = int(dialog.winId())
+            if hwnd:
+                HWND_TOPMOST = wintypes.HWND(-1)
+                SWP_NOMOVE = 0x0002
+                SWP_NOSIZE = 0x0001
+                SWP_SHOWWINDOW = 0x0040
+                ctypes.windll.user32.SetWindowPos(
+                    wintypes.HWND(hwnd),
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                )
+                ctypes.windll.user32.SetForegroundWindow(wintypes.HWND(hwnd))
+        except Exception:
+            pass
+
     def open_settings_dialog(self):
+        from PySide6.QtCore import QTimer
         from core.settings_dialog import IsleGlassSettingsDialog
         if self._settings_dialog is None:
-            self._settings_dialog = IsleGlassSettingsDialog(self)
+            self._settings_dialog = IsleGlassSettingsDialog(self, parent=None)
+        self._position_dialog_below_island(self._settings_dialog)
         self._settings_dialog.show()
-        self._settings_dialog.raise_()
-        self._settings_dialog.activateWindow()
+        self._bring_dialog_to_front(self._settings_dialog)
+        QTimer.singleShot(0, lambda: self._settings_dialog and self._bring_dialog_to_front(self._settings_dialog))
 
     def open_logs_folder(self):
         try:
@@ -1216,34 +1267,56 @@ class IsleGlass(QWidget):
         except Exception as exc:
             LOGGER.warning("Reposition failed: %s", exc)
 
+    def _exec_foreground_box(self, box) -> int:
+        from PySide6.QtCore import QTimer
+        self._position_dialog_below_island(box, force_size=True)
+        QTimer.singleShot(
+            0,
+            lambda: (self._position_dialog_below_island(box, force_size=True), self._bring_dialog_to_front(box)),
+        )
+        return box.exec()
+
     def uninstall_app(self):
         import subprocess
         # pyrefly: ignore [missing-import]
         from PySide6.QtWidgets import QMessageBox
-        reply = QMessageBox.question(self, "Uninstall IsleGlass", "Are you sure you want to uninstall?",
-                                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                                     QMessageBox.StandardButton.No)
-        if reply == QMessageBox.StandardButton.Yes:
-            try:
-                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_SET_VALUE) as key:
-                    winreg.DeleteValue(key, "IsleGlass")
-            except Exception:
-                pass
 
-            try:
-                winreg.DeleteKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall\IsleGlass")
-            except Exception:
-                pass
+        self._dialog_open = True
+        try:
+            box = QMessageBox(None)
+            box.setIcon(QMessageBox.Icon.Question)
+            box.setWindowTitle("Uninstall IsleGlass")
+            box.setText("Are you sure you want to uninstall?")
+            box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+            box.setDefaultButton(QMessageBox.StandardButton.No)
+            if self._exec_foreground_box(box) == QMessageBox.StandardButton.Yes:
+                try:
+                    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_SET_VALUE) as key:
+                        winreg.DeleteValue(key, "IsleGlass")
+                except Exception:
+                    pass
 
-            appdata = os.getenv('APPDATA')
-            if appdata:
-                install_dir = os.path.normpath(os.path.join(appdata, 'IsleGlass'))
-                expected_dir = os.path.normpath(os.path.abspath(os.path.join(appdata, 'IsleGlass')))
-                if os.path.normcase(os.path.abspath(install_dir)) == os.path.normcase(expected_dir) and os.path.exists(install_dir):
-                    subprocess.Popen(
-                        ["cmd.exe", "/c", f'ping 127.0.0.1 -n 3 > nul & rmdir /s /q "{install_dir}"'],
-                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
-                    )
-                
-            QMessageBox.information(self, "Uninstalled", "IsleGlass has been uninstalled successfully.")
-            self.quit_app()
+                try:
+                    winreg.DeleteKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall\IsleGlass")
+                except Exception:
+                    pass
+
+                appdata = os.getenv('APPDATA')
+                if appdata:
+                    install_dir = os.path.normpath(os.path.join(appdata, 'IsleGlass'))
+                    expected_dir = os.path.normpath(os.path.abspath(os.path.join(appdata, 'IsleGlass')))
+                    if os.path.normcase(os.path.abspath(install_dir)) == os.path.normcase(expected_dir) and os.path.exists(install_dir):
+                        subprocess.Popen(
+                            ["cmd.exe", "/c", f'ping 127.0.0.1 -n 3 > nul & rmdir /s /q "{install_dir}"'],
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+                        )
+
+                done_box = QMessageBox(None)
+                done_box.setIcon(QMessageBox.Icon.Information)
+                done_box.setWindowTitle("Uninstalled")
+                done_box.setText("IsleGlass has been uninstalled successfully.")
+                done_box.setStandardButtons(QMessageBox.StandardButton.Ok)
+                self._exec_foreground_box(done_box)
+                self.quit_app()
+        finally:
+            self._dialog_open = False

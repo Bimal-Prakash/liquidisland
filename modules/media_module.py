@@ -48,23 +48,15 @@ class MediaModule(BaseModule):
         self.poll_thread = None
         self._running = False
 
-        # Live synced lyrics state (LRCLIB + optional local .lrc folder)
+        # Live synced lyrics state (LRCLIB)
         settings = QSettings("IsleGlass", "Settings")
         raw_lyrics_val = settings.value("live_lyrics_enabled", True)
         self.live_lyrics_enabled = (
             raw_lyrics_val if isinstance(raw_lyrics_val, bool)
             else str(raw_lyrics_val).strip().lower() in ("1", "true", "yes", "on")
         )
-        self.lyrics_source_mode = str(settings.value("lyrics_source_mode", "hybrid")).lower()
-        if self.lyrics_source_mode not in ("hybrid", "local"):
-            self.lyrics_source_mode = "hybrid"
-        self.lyrics_local_dir = str(settings.value("lyrics_local_dir", "") or "")
         self.lyrics_stage = False
-        self._lyrics = LyricsManager(
-            on_update=self._on_lyrics_update,
-            source_mode=self.lyrics_source_mode,
-            local_dir=self.lyrics_local_dir,
-        )
+        self._lyrics = LyricsManager(on_update=self._on_lyrics_update)
         self._lyric_anim_key = (-1, "")
         self._lyric_anim_start_t = 0.0
         self._lyric_anim_duration_s = 0.22
@@ -84,19 +76,6 @@ class MediaModule(BaseModule):
 
     def _on_lyrics_update(self):
         self._lyrics_dirty = True
-
-    def set_lyrics_source_config(self, source_mode: str, local_dir: str = ""):
-        mode = source_mode if source_mode in ("hybrid", "local") else "hybrid"
-        ldir = (local_dir or "").strip()
-        settings = QSettings("IsleGlass", "Settings")
-        settings.setValue("lyrics_source_mode", mode)
-        settings.setValue("lyrics_local_dir", ldir)
-        self.lyrics_source_mode = mode
-        self.lyrics_local_dir = ldir
-        self._lyrics.set_source_config(mode, ldir)
-        if self.media_title and self.live_lyrics_enabled:
-            self._get_lyrics_snapshot(trigger_fetch=True)
-        self._sync_expanded_geometry()
 
     def set_live_lyrics_enabled(self, enabled: bool):
         self.live_lyrics_enabled = bool(enabled)

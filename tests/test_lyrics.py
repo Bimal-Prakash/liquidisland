@@ -1,9 +1,7 @@
-"""Headless unit tests for LRC parsing, track cleanup, local .lrc lookup, and LyricsManager."""
+"""Headless unit tests for LRC parsing, track cleanup, and LyricsManager."""
 
 from __future__ import annotations
 
-from pathlib import Path
-import tempfile
 import unittest
 import unittest.mock
 
@@ -11,7 +9,6 @@ from core.lyrics import (
     LyricsManager,
     LyricsRecord,
     clean_track_and_artist,
-    find_local_lrc_record,
     parse_lrc,
 )
 
@@ -50,44 +47,8 @@ class LyricsTests(unittest.TestCase):
         parsed = parse_lrc("[00:12.00]\n[00:12.01]First vocal")
         self.assertEqual(parsed, [(12.01, "First vocal")])
 
-    def test_find_local_lrc_record_synced_and_plain(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / "Lofi Collective - Sunset Horizon.lrc").write_text(
-                "[00:04.00]Line one\n[00:08.00]Line two\n",
-                encoding="utf-8",
-            )
-            (root / "Plain Song.lrc").write_text("First stanza\nSecond stanza\n", encoding="utf-8")
-
-            rec_synced = find_local_lrc_record(
-                "Sunset Horizon",
-                "Lofi Collective",
-                str(root),
-                norm_key="sunset horizon|lofi collective",
-            )
-            self.assertIsNotNone(rec_synced)
-            assert rec_synced is not None
-            self.assertEqual(rec_synced.status, "synced")
-            self.assertEqual(rec_synced.source, "local")
-            self.assertEqual(rec_synced.timestamps, (4.0, 8.0))
-
-            rec_plain = find_local_lrc_record(
-                "Plain Song",
-                "Someone",
-                str(root),
-                norm_key="plain song|someone",
-            )
-            self.assertIsNotNone(rec_plain)
-            assert rec_plain is not None
-            self.assertEqual(rec_plain.status, "plain")
-            self.assertEqual(rec_plain.plain_lines, ("First stanza", "Second stanza"))
-
-            self.assertIsNone(
-                find_local_lrc_record("Missing", "Artist", str(root / "nonexistent"), norm_key="x")
-            )
-
-    def test_lyrics_manager_snapshot_progression_and_local_mode(self):
-        mgr = LyricsManager(source_mode="local")
+    def test_lyrics_manager_snapshot_progression(self):
+        mgr = LyricsManager()
         key = mgr.track_key("Sunset Horizon", "Lofi Collective")
         mgr._cache[key] = LyricsRecord(
             key=key,
@@ -100,7 +61,6 @@ class LyricsTests(unittest.TestCase):
             timestamps=(5.0, 15.0, 25.0),
             plain_lines=("Line A", "Line B", "Line C"),
             fetched_at=1.0,
-            source="local",
         )
 
         intro = mgr.get_snapshot("Sunset Horizon", "Lofi Collective", 0.5, trigger_fetch=False)

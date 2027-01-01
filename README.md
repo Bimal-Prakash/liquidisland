@@ -38,7 +38,7 @@ Formerly known as LiquidIsland.
 <summary><strong>Preview the Preferences / Settings window</strong></summary>
 
 <p align="center">
-  <img src="docs/screenshots/settings-dialog.png" alt="IsleGlass Settings dialog showing appearance, monitor, modules, lyrics sources, and updates" width="520">
+  <img src="docs/screenshots/settings-dialog.png" alt="IsleGlass Settings dialog showing appearance, monitor, modules, and updates" width="520">
 </p>
 
 </details>
@@ -70,7 +70,7 @@ Running from source starts IsleGlass directly without triggering the self-instal
 
 ## Running Tests & Linting
 
-Headless unit tests cover LRC parsing, track normalization, local `.lrc` lookup, update semver comparison, `ShelfModule` (IsleDrop), `TimerModule`, `LockStatusModule`, and isolated `IsleGlass` settings/module ordering:
+Headless unit tests cover LRC parsing, track normalization, update semver comparison, `ShelfModule` (IsleDrop), `TimerModule`, `LockStatusModule`, and isolated `IsleGlass` settings/module ordering:
 
 ```cmd
 python -m unittest discover -s tests -v
@@ -96,7 +96,7 @@ On first launch, the compiled executable offers to install itself into `%APPDATA
 
 ## Network & Privacy Notes
 
-- **Lyrics (`lrclib.net`):** When synced lyrics are enabled in `Local .lrc + LRCLIB` mode, active track metadata (title, artist, album, duration) is queried over HTTPS against the public [LRCLIB](https://lrclib.net/) API. You can switch to **Local `.lrc` files only** or turn off synced lyrics completely in **Settings → Lyrics**.
+- **Lyrics (`lrclib.net`):** When live synced lyrics are enabled, active track metadata (title, artist, album, duration) is queried over HTTPS against the public [LRCLIB](https://lrclib.net/) API. You can turn off synced lyrics anytime from the right-click menu (**Live Lyrics in Island**).
 - **Update checks (`api.github.com`):** Optional startup update checks query `Bimal-Prakash/IsleGlass` releases via GitHub's REST API and can be disabled in **Settings → Updates**.
 - **Local data:** Settings are stored in `HKCU\Software\IsleGlass`, logs rotate in `%LOCALAPPDATA%\IsleGlass\logs`, and IsleDrop stashed paths are stored in `%LOCALAPPDATA%\IsleGlass\shelf.json`.
 

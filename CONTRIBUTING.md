@@ -25,7 +25,7 @@ Running from source never triggers the installer. Right-click the island and cho
 | `core/island.py` | Window behavior, animation, input, context menu, uninstaller |
 | `core/module.py` | `BaseModule`, the interface every module implements |
 | `core/settings_dialog.py` | Settings UI wired to `QSettings` and runtime state |
-| `core/lyrics.py` | LRCLIB client and `.lrc` parser |
+| `core/lyrics.py` | LRCLIB client and LRC parser |
 | `core/updater.py` | GitHub Releases checker and updater |
 | `modules/` | One file per feature |
 | `tests/` | Headless unit tests (`unittest`) |
