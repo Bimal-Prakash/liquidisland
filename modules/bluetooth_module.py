@@ -1,9 +1,9 @@
 import asyncio
 import threading
 # pyrefly: ignore [missing-import]
-from PyQt6.QtGui import QPainter, QColor, QFont, QPen, QLinearGradient, QBrush
+from PySide6.QtGui import QPainter, QColor, QFont, QPen, QLinearGradient, QBrush
 # pyrefly: ignore [missing-import]
-from PyQt6.QtCore import QRect, QRectF, Qt
+from PySide6.QtCore import QRect, QRectF, Qt, QPointF
 from core.module import BaseModule
 
 class BluetoothModule(BaseModule):
@@ -27,10 +27,10 @@ class BluetoothModule(BaseModule):
         return True
 
     def get_idle_size(self):
-        return (160, 48)
+        return (124, 36)
 
     def get_expanded_size(self):
-        return (380, 172)
+        return (412, 142)
 
     def get_accent_color(self) -> QColor:
         return QColor(0, 120, 215) if self.is_on else QColor(100, 100, 100)
@@ -81,9 +81,24 @@ class BluetoothModule(BaseModule):
                 pass
             # pyrefly: ignore [missing-import]
             from winsdk.windows.devices.radios import Radio, RadioKind, RadioState
+            # pyrefly: ignore [missing-import]
+            from winsdk.windows.devices.enumeration import DeviceInformation
+            # pyrefly: ignore [missing-import]
+            from winsdk.windows.devices.bluetooth import BluetoothDevice, BluetoothLEDevice, BluetoothConnectionStatus
         except ImportError:
             return
             
+        aqs_classic = (
+            'System.Devices.DevObjectType:=5 '
+            'AND System.Devices.Aep.ProtocolId:="{E0CBF06C-CD8B-4647-BB8A-263B43F0F974}" '
+            'AND System.Devices.Aep.IsConnected:=System.StructuredQueryType.Boolean#True'
+        )
+        aqs_ble = (
+            'System.Devices.DevObjectType:=5 '
+            'AND System.Devices.Aep.ProtocolId:="{BB7BB05E-5972-42B5-94FC-76EAA7084D49}" '
+            'AND System.Devices.Aep.IsConnected:=System.StructuredQueryType.Boolean#True'
+        )
+
         import time
         while self._running:
             try:
@@ -93,19 +108,50 @@ class BluetoothModule(BaseModule):
                     real_on = (bt_radio.state == RadioState.ON)
                     if time.time() - getattr(self, 'last_toggle_time', 0) > 2.0:
                         self.is_on = real_on
-                        
-                # Actually getting connected BT devices is complex in pure python without extra libs.
-                # For now we'll just show On/Off.
-                self.connected = self.is_on
-                self.device_name = "Bluetooth"
+
+                if not self.is_on:
+                    self.connected = False
+                    self.device_name = "Off"
+                else:
+                    connected_names = []
+                    seen = set()
+                    for sel, cls in ((aqs_classic, BluetoothDevice), (aqs_ble, BluetoothLEDevice)):
+                        try:
+                            devs = await DeviceInformation.find_all_async(sel, [])
+                            for d in devs:
+                                name = (d.name or "").strip()
+                                if not name or name in seen:
+                                    continue
+                                try:
+                                    bt_obj = await cls.from_id_async(d.id)
+                                    if bt_obj and bt_obj.connection_status == BluetoothConnectionStatus.CONNECTED:
+                                        seen.add(name)
+                                        connected_names.append(name)
+                                except Exception:
+                                    pass
+                        except Exception:
+                            pass
+
+                    if connected_names:
+                        self.connected = True
+                        if len(connected_names) == 1:
+                            self.device_name = connected_names[0]
+                        else:
+                            self.device_name = f"{connected_names[0]} (+{len(connected_names) - 1})"
+                    else:
+                        self.connected = False
+                        self.device_name = "Not Connected"
             except Exception:
                 pass
             await asyncio.sleep(2)
             
     def on_mouse_press(self, x, y, state):
         if state == "mini_player":
-            w = self.island.width() if hasattr(self.island, 'width') else 380
-            button_rect = QRect((w - 80) // 2, 26, 80, 80)
+            ear_off = int(round(14.0 * max(0.0, float(getattr(self.island, '_notch_t', 0.0)))))
+            w = max(120, (self.island.width() - ear_off * 2) if hasattr(self.island, 'width') else 412)
+            h = self.island.height() if hasattr(self.island, 'height') else 142
+            icon_cy = h * (0.38 if self.is_on else 0.50)
+            button_rect = QRect((w - 80) // 2, max(6, int(icon_cy) - 40), 80, 80)
             if button_rect.contains(int(x), int(y)):
                 import time
                 self.is_on = not self.is_on
@@ -134,7 +180,7 @@ class BluetoothModule(BaseModule):
 
     def draw_thick_bluetooth(self, painter: QPainter, center_x: float, center_y: float, size: float, glow_intensity: float):
         # pyrefly: ignore [missing-import]
-        from PyQt6.QtGui import QPainterPath
+        from PySide6.QtGui import QPainterPath
         pw = size * 0.10
         
         # Windows 11 Bluetooth rune geometry
@@ -176,8 +222,18 @@ class BluetoothModule(BaseModule):
 
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        # 1. Semi-transparent glass base
-        painter.setPen(QPen(QColor(255, 255, 255, 110), pw, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        ratio = max(0.0, min(1.0, glow_intensity / 0.5))
+        dim = 0.22 + 0.78 * ratio
+
+        # Soft Bluetooth blue halo when On
+        if ratio > 0.05:
+            halo_alpha = int(70 * ratio)
+            painter.setPen(QPen(QColor(59, 130, 246, halo_alpha), pw * 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(path)
+
+        # 1. Semi-transparent glass base (dim when Off, bright when On)
+        painter.setPen(QPen(QColor(255, 255, 255, int(115 * dim)), pw, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawPath(path)
         
@@ -187,45 +243,53 @@ class BluetoothModule(BaseModule):
         painter.drawPath(path)
         painter.translate(0, -1)
 
-        # 2. INTERNAL GLOW (Additive warm white light)
+        # 2. INTERNAL GLOW (Additive bright white + subtle cool tint when On)
         if glow_intensity > 0.001:
-            ratio = glow_intensity / 0.5
-            glow_alpha = int(115 * ratio) # 45% opacity max
+            glow_alpha = int(135 * ratio)
             
             painter.save()
             painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
             
-            # Warm white #FAFAFA
-            painter.setPen(QPen(QColor(250, 250, 250, glow_alpha), pw * 0.75, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            painter.setPen(QPen(QColor(235, 245, 255, glow_alpha), pw * 0.85, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
             painter.drawPath(path)
             
             painter.restore()
 
         # 3. Reflections (Very subtle white highlight gradient)
         refl_grad = QLinearGradient(center_x, top_y, center_x, bottom_y)
-        refl_grad.setColorAt(0, QColor(255, 255, 255, 120))
+        refl_grad.setColorAt(0, QColor(255, 255, 255, int(125 * dim)))
         refl_grad.setColorAt(1, QColor(255, 255, 255, 0))
         painter.setPen(QPen(QBrush(refl_grad), pw, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
         painter.drawPath(path)
 
         # 4. Thin edge highlight
-        # Drawn 1px offset up to catch the top edge
-        painter.setPen(QPen(QColor(255, 255, 255, 200), 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        painter.setPen(QPen(QColor(255, 255, 255, int(210 * dim)), 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
         painter.translate(0, -1)
         painter.drawPath(path)
         painter.translate(0, 1)
 
     def paint_idle(self, painter: QPainter, rect: QRect, anim_step: int):
-        self.draw_thick_bluetooth(painter, rect.width() / 2, rect.height() / 2, 26, self.glow_intensity)
+        self.draw_thick_bluetooth(painter, rect.width() / 2, rect.height() / 2, 19, self.glow_intensity)
 
     def paint_expanded(self, painter: QPainter, rect: QRect, anim_step: int):
-        # Draw custom thick icon in the center
-        self.draw_thick_bluetooth(painter, rect.width() / 2, 66, 68, self.glow_intensity)
+        ratio = max(0.0, min(1.0, self.glow_intensity / 0.5))
+        # Center vertically when Off; lift slightly when On to show connected device below
+        cy_frac = 0.50 - 0.12 * ratio
+        icon_cy = rect.height() * cy_frac
+        icon_sz = min(52.0, rect.height() * 0.365)
+        self.draw_thick_bluetooth(painter, rect.width() / 2, icon_cy, icon_sz, self.glow_intensity)
         
-        # Draw connected text below the button
-        font = QFont("Segoe UI", 12, QFont.Weight.Bold)
+        if not self.is_on:
+            return
+
+        # Draw connected device / status text below the button when On
+        font = QFont("Segoe UI", 12, QFont.Weight.DemiBold)
         painter.setFont(font)
-        painter.setPen(QColor(255, 255, 255))
-        status = self.device_name if self.connected and self.is_on else ("Not Connected" if self.is_on else "Off")
-        text_rect = QRect(20, 120, rect.width() - 40, 30)
+        if self.connected and self.device_name and self.device_name not in ("Bluetooth", "Off", "Not Connected"):
+            painter.setPen(QColor(255, 255, 255))
+            status = self.device_name
+        else:
+            painter.setPen(QColor(210, 218, 232))
+            status = "Not Connected"
+        text_rect = QRect(20, rect.height() - 42, rect.width() - 40, 28)
         painter.drawText(text_rect, Qt.AlignmentFlag.AlignCenter, status)

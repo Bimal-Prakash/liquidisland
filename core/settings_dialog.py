@@ -3,38 +3,62 @@
 from __future__ import annotations
 
 import os
+import sys
+import threading
 # pyrefly: ignore [missing-import]
-from PyQt6.QtCore import Qt, QSettings
+from PySide6.QtCore import Qt, QSettings, Signal
 # pyrefly: ignore [missing-import]
-from PyQt6.QtWidgets import (
+from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
     QFileDialog,
     QFormLayout,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
+    QScrollArea,
     QSlider,
     QVBoxLayout,
+    QWidget,
 )
 
 from core.logging_setup import get_log_dir
+from core.version import APP_VERSION
 
 
 class IsleGlassSettingsDialog(QDialog):
-    """Dark-glass settings window wired directly to IsleGlass state & QSettings."""
+    """Dark-glass settings window wired directly to IsleGlass state, modules, startup, and updates."""
+
+    _update_result_signal = Signal(object)
+    _install_result_signal = Signal(bool, str)
+
+    _MODULE_LABELS = {
+        "MediaModule": "Media & Lyrics",
+        "ControlModule": "Volume & Brightness",
+        "ShelfModule": "IsleDrop",
+        "TimerModule": "Focus Timer",
+        "WifiModule": "Wi-Fi",
+        "BluetoothModule": "Bluetooth",
+        "BatteryModule": "Battery",
+        "CameraModule": "Camera Indicator",
+        "LockStatusModule": "Caps / Num Lock HUD",
+        "TimeModule": "Clock (Always On)",
+    }
 
     def __init__(self, island, parent=None):
         super().__init__(parent)
         self.island = island
+        self._pending_update = getattr(island, "latest_update_info", None)
         self.setWindowTitle("IsleGlass Settings")
         icon = QApplication.windowIcon()
         if not icon.isNull():
             self.setWindowIcon(icon)
-        self.setMinimumWidth(420)
+        self.setMinimumWidth(460)
+        self.setMaximumHeight(640)
         self.setWindowFlags(self.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
 
         self.setStyleSheet("""
@@ -44,14 +68,26 @@ class IsleGlassSettingsDialog(QDialog):
                 font-family: 'Segoe UI', sans-serif;
                 font-size: 13px;
             }
+            QScrollArea {
+                border: none;
+                background-color: transparent;
+            }
+            QWidget#scrollBody {
+                background-color: transparent;
+            }
             QLabel {
                 color: #E5E7EB;
             }
             QLabel#sectionTitle {
                 color: #38BDF8;
-                font-size: 12px;
-                font-weight: 600;
+                font-size: 11px;
+                font-weight: 700;
+                letter-spacing: 0.5px;
                 padding-top: 8px;
+            }
+            QLabel#mutedNote {
+                color: #9CA3AF;
+                font-size: 12px;
             }
             QComboBox, QLineEdit {
                 background-color: #1B1F27;
@@ -105,14 +141,22 @@ class IsleGlassSettingsDialog(QDialog):
             }
         """)
 
-        root = QVBoxLayout(self)
-        root.setContentsMargins(18, 16, 18, 16)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(14, 12, 14, 14)
+        outer.setSpacing(10)
+
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        body = QWidget()
+        body.setObjectName("scrollBody")
+        root = QVBoxLayout(body)
+        root.setContentsMargins(4, 2, 8, 6)
         root.setSpacing(10)
 
         form = QFormLayout()
         form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
         form.setHorizontalSpacing(14)
-        form.setVerticalSpacing(10)
+        form.setVerticalSpacing(9)
 
         # ── Appearance & Behavior ────────────────────────────────────
         hdr_disp = QLabel("APPEARANCE & DISPLAY")
@@ -169,6 +213,40 @@ class IsleGlassSettingsDialog(QDialog):
         self.fullscreen_chk.toggled.connect(self._apply_live)
         form.addRow("", self.fullscreen_chk)
 
+        self.notch_chk = QCheckBox("Merge into top edge when expanded (Mac Notch)")
+        self.notch_chk.setChecked(bool(getattr(island, "merge_top_on_expand", True)))
+        self.notch_chk.toggled.connect(self._apply_live)
+        form.addRow("", self.notch_chk)
+
+        self.startup_chk = QCheckBox("Launch IsleGlass automatically on Windows startup")
+        self.startup_chk.setChecked(bool(island.is_startup_enabled()))
+        self.startup_chk.toggled.connect(self._on_startup_toggled)
+        form.addRow("", self.startup_chk)
+
+        # ── Modules ──────────────────────────────────────────────────
+        hdr_mods = QLabel("ENABLED MODULES")
+        hdr_mods.setObjectName("sectionTitle")
+        form.addRow(hdr_mods)
+
+        mods_grid_widget = QWidget()
+        mods_grid = QGridLayout(mods_grid_widget)
+        mods_grid.setContentsMargins(0, 0, 0, 0)
+        mods_grid.setHorizontalSpacing(14)
+        mods_grid.setVerticalSpacing(6)
+        self._module_checks: list[tuple[object, QCheckBox]] = []
+        for idx, mod in enumerate(island.modules):
+            cls_name = mod.__class__.__name__
+            label = self._MODULE_LABELS.get(cls_name, cls_name.replace("Module", ""))
+            chk = QCheckBox(label)
+            chk.setChecked(island.is_module_enabled(mod))
+            if cls_name == "TimeModule":
+                chk.setEnabled(False)
+            else:
+                chk.toggled.connect(lambda checked, m=mod: self.island.set_module_enabled(m, checked))
+            mods_grid.addWidget(chk, idx // 2, idx % 2)
+            self._module_checks.append((mod, chk))
+        form.addRow(mods_grid_widget)
+
         # ── Lyrics ───────────────────────────────────────────────────
         hdr_lyr = QLabel("LYRICS")
         hdr_lyr.setObjectName("sectionTitle")
@@ -200,7 +278,33 @@ class IsleGlassSettingsDialog(QDialog):
         dir_row.addWidget(browse_btn)
         form.addRow("Local .lrc Folder:", dir_row)
 
+        # ── Updates ──────────────────────────────────────────────────
+        hdr_upd = QLabel("UPDATES")
+        hdr_upd.setObjectName("sectionTitle")
+        form.addRow(hdr_upd)
+
+        self.auto_update_chk = QCheckBox(f"Check for updates automatically on launch (current v{APP_VERSION})")
+        self.auto_update_chk.setChecked(bool(getattr(island, "auto_check_updates", True)))
+        self.auto_update_chk.toggled.connect(lambda checked: self.island.set_auto_check_updates(checked))
+        form.addRow("", self.auto_update_chk)
+
+        upd_row = QHBoxLayout()
+        self.check_update_btn = QPushButton("Check for Updates")
+        self.check_update_btn.clicked.connect(self._on_check_updates)
+        self.install_update_btn = QPushButton("Install Update")
+        self.install_update_btn.setObjectName("primaryBtn")
+        self.install_update_btn.setVisible(False)
+        self.install_update_btn.clicked.connect(self._on_install_update)
+        self.update_status_lbl = QLabel(f"Installed version: v{APP_VERSION}")
+        self.update_status_lbl.setObjectName("mutedNote")
+        upd_row.addWidget(self.check_update_btn)
+        upd_row.addWidget(self.install_update_btn)
+        upd_row.addWidget(self.update_status_lbl, 1)
+        form.addRow(upd_row)
+
         root.addLayout(form)
+        scroll.setWidget(body)
+        outer.addWidget(scroll, 1)
 
         # ── Footer Buttons ───────────────────────────────────────────
         footer = QHBoxLayout()
@@ -213,7 +317,12 @@ class IsleGlassSettingsDialog(QDialog):
         close_btn.setObjectName("primaryBtn")
         close_btn.clicked.connect(self._save_and_close)
         footer.addWidget(close_btn)
-        root.addLayout(footer)
+        outer.addLayout(footer)
+
+        self._update_result_signal.connect(self._handle_update_info)
+        self._install_result_signal.connect(self._handle_install_result)
+        if self._pending_update is not None:
+            self._handle_update_info(self._pending_update)
 
     def _on_offset_changed(self, val: int):
         self.offset_val.setText(f"{val} px")
@@ -223,8 +332,17 @@ class IsleGlassSettingsDialog(QDialog):
         self.sens_val.setText(str(val))
         self._apply_live()
 
+    def _on_startup_toggled(self, checked: bool):
+        ok = self.island.set_startup_enabled(checked)
+        if not ok:
+            self.startup_chk.blockSignals(True)
+            self.startup_chk.setChecked(not checked)
+            self.startup_chk.blockSignals(False)
+
     def _browse_lrc_dir(self):
-        chosen = QFileDialog.getExistingDirectory(self, "Select Local .lrc Folder", self.lrc_dir_edit.text() or os.path.expanduser("~"))
+        chosen = QFileDialog.getExistingDirectory(
+            self, "Select Local .lrc Folder", self.lrc_dir_edit.text() or os.path.expanduser("~")
+        )
         if chosen:
             self.lrc_dir_edit.setText(chosen)
             self._apply_live()
@@ -234,6 +352,60 @@ class IsleGlassSettingsDialog(QDialog):
             os.startfile(str(get_log_dir()))
         except Exception:
             pass
+
+    def _on_check_updates(self):
+        self.check_update_btn.setEnabled(False)
+        self.update_status_lbl.setText("Checking GitHub Releases…")
+
+        def _worker():
+            from core.updater import check_for_updates
+            info = check_for_updates(timeout_s=6.0)
+            self._update_result_signal.emit(info)
+
+        threading.Thread(target=_worker, name="isleglass-ui-update-check", daemon=True).start()
+
+    def _handle_update_info(self, info):
+        self.check_update_btn.setEnabled(True)
+        self._pending_update = info
+        if getattr(info, "error", ""):
+            self.update_status_lbl.setText(f"Update check failed: {info.error}")
+            self.install_update_btn.setVisible(False)
+            return
+        if getattr(info, "available", False):
+            self.update_status_lbl.setText(f"Update available: v{info.latest_version}")
+            self.install_update_btn.setText("Download & Install" if getattr(sys, "frozen", False) else "Open Release Page")
+            self.install_update_btn.setVisible(True)
+        else:
+            self.update_status_lbl.setText(f"Up to date (v{APP_VERSION})")
+            self.install_update_btn.setVisible(False)
+
+    def _on_install_update(self):
+        info = self._pending_update
+        if not info or not getattr(info, "available", False):
+            return
+        if not getattr(sys, "frozen", False) or not info.download_url:
+            try:
+                os.startfile(info.release_url)
+            except Exception:
+                pass
+            return
+
+        self.install_update_btn.setEnabled(False)
+        self.update_status_lbl.setText("Downloading update…")
+
+        def _worker():
+            from core.updater import download_and_install_exe
+            ok, msg = download_and_install_exe(info.download_url)
+            self._install_result_signal.emit(ok, msg)
+
+        threading.Thread(target=_worker, name="isleglass-ui-update-install", daemon=True).start()
+
+    def _handle_install_result(self, ok: bool, msg: str):
+        self.update_status_lbl.setText(msg)
+        if ok:
+            self.island.quit_app()
+        else:
+            self.install_update_btn.setEnabled(True)
 
     def _apply_live(self):
         mode = self.theme_combo.currentData()
@@ -250,6 +422,8 @@ class IsleGlassSettingsDialog(QDialog):
 
         if hasattr(self.island, "set_auto_hide_fullscreen"):
             self.island.set_auto_hide_fullscreen(self.fullscreen_chk.isChecked())
+        if hasattr(self.island, "set_merge_top_on_expand"):
+            self.island.set_merge_top_on_expand(self.notch_chk.isChecked())
 
         if self.media_mod is not None:
             if hasattr(self.media_mod, "set_live_lyrics_enabled"):

@@ -24,7 +24,7 @@ Formerly known as LiquidIsland.
 | Scroll while expanded | Switch between modules |
 | Right-click | Scroll sensitivity, Quit, Uninstall |
 
-Clicking the expanded battery view toggles an energy saver that dims the screen, limits the CPU to 50% and switches the Windows power plan. Click again to turn it off. Turning it off sets the CPU limit to 100%, even if you had a different limit before.
+Use the **Energy Saver** switch on the expanded Battery card to toggle Windows power efficiency mode; turning it off restores your previous power overlay, CPU limit, and brightness.
 
 ## Run from source
 
@@ -56,4 +56,4 @@ Contributions are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) covers setup and h
 
 The IsleGlass source code is released under the [MIT License](LICENSE).
 
-It depends on [PyQt6](https://www.riverbankcomputing.com/software/pyqt/), which is licensed under GPL v3 or a commercial license. If you distribute a built executable that bundles PyQt6, the GPL's terms apply to that executable.
+It depends on [PySide6](https://wiki.qt.io/Qt_for_Python), which is licensed under LGPL v3 or a commercial license.

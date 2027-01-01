@@ -5,9 +5,9 @@ import asyncio
 import ctypes
 import logging
 # pyrefly: ignore [missing-import]
-from PyQt6.QtGui import QPainter, QColor, QFont, QBrush, QTransform, QImage, QPixmap, QPolygon, QPen, QFontMetrics
+from PySide6.QtGui import QPainter, QColor, QFont, QBrush, QTransform, QImage, QPixmap, QPolygon, QPen, QFontMetrics, QLinearGradient, QRadialGradient
 # pyrefly: ignore [missing-import]
-from PyQt6.QtCore import QRect, QRectF, Qt, QPoint, QSettings
+from PySide6.QtCore import QRect, QRectF, Qt, QPoint, QPointF, QSettings
 from core.module import BaseModule
 from core.lyrics import LyricsManager
 
@@ -37,17 +37,20 @@ class MediaModule(BaseModule):
         self.media_thumb_bytes = b""
         self.media_thumb_pixmap = None
         
-        self.accent_color = None
+        self.accent_color = QColor(232, 236, 244)
         self.dragging_progress = False
         self.drag_pct = 0.0
+        self._hover_pos = QPointF(-1.0, -1.0)
         
         self.poll_thread = None
         self._running = False
 
         # Live synced lyrics state (LRCLIB + optional local .lrc folder)
         settings = QSettings("IsleGlass", "Settings")
-        self.live_lyrics_enabled = bool(
-            settings.value("live_lyrics_enabled", True, type=bool)
+        raw_lyrics_val = settings.value("live_lyrics_enabled", True)
+        self.live_lyrics_enabled = (
+            raw_lyrics_val if isinstance(raw_lyrics_val, bool)
+            else str(raw_lyrics_val).strip().lower() in ("1", "true", "yes", "on")
         )
         self.lyrics_source_mode = str(settings.value("lyrics_source_mode", "hybrid")).lower()
         if self.lyrics_source_mode not in ("hybrid", "local"):
@@ -63,7 +66,7 @@ class MediaModule(BaseModule):
         self._lyric_anim_start_t = 0.0
         self._lyric_anim_duration_s = 0.22
         self._lyrics_btn_rect = QRect()
-        self._last_expanded_size = (380, 172)
+        self._last_expanded_size = (412, 142)
         self._lyrics_dirty = False
         
     @property
@@ -74,7 +77,7 @@ class MediaModule(BaseModule):
         return (self.media_end > 0 or self.media_app_name != "")
 
     def get_idle_size(self):
-        return (160, 48)
+        return (138, 36)
 
     def _on_lyrics_update(self):
         self._lyrics_dirty = True
@@ -139,13 +142,27 @@ class MediaModule(BaseModule):
             prv = str(lyr.get("prev") or "").strip()
             nxt = str(lyr.get("next") or "").strip()
             max_len = max(len(cur), len(prv), len(nxt))
-            if len(cur) > 84 or max_len > 90:
-                return (488, 236)
-            return (456, 212)
-        return (380, 172)
+            if len(cur) > 96 or max_len > 105:
+                return (496, 198)
+            return (468, 182)
+        return (412, 142)
 
     def get_accent_color(self) -> QColor:
-        return self.accent_color
+        return self._resolved_accent_color()
+
+    def _resolved_accent_color(self) -> QColor:
+        if isinstance(self.accent_color, QColor) and self.accent_color.isValid():
+            return self.accent_color
+        return QColor(232, 236, 244)
+
+    @staticmethod
+    def _blend_colors(c1: QColor, c2: QColor, t: float, alpha: int | None = None) -> QColor:
+        u = max(0.0, min(1.0, float(t)))
+        r = int(round(c1.red() * (1.0 - u) + c2.red() * u))
+        g = int(round(c1.green() * (1.0 - u) + c2.green() * u))
+        b = int(round(c1.blue() * (1.0 - u) + c2.blue() * u))
+        a = int(alpha) if alpha is not None else int(round(c1.alpha() * (1.0 - u) + c2.alpha() * u))
+        return QColor(r, g, b, max(0, min(255, a)))
 
     def on_start(self):
         if WINSDK_AVAILABLE:
@@ -222,7 +239,7 @@ class MediaModule(BaseModule):
                             
                         album_title = getattr(info, "album_title", "") or ""
                         # Update data in thread-safe way by relying on Qt event loop or just direct assignment
-                        # In PyQt, modifying primitive attributes from threads is usually safe.
+                        # Modifying primitive attributes from threads is safe.
                         # Wait, we need to handle debounce and extraction like main.py
                         self.update_media(app_name, info.title, info.artist, playing, pos, end, current_thumbnail_bytes, album_title)
                     else:
@@ -277,7 +294,7 @@ class MediaModule(BaseModule):
         elif not thumb_bytes and self.media_thumb_bytes:
             self.media_thumb_bytes = b""
             self.media_thumb_pixmap = None
-            self.accent_color = QColor(255, 255, 255)
+            self.accent_color = QColor(232, 236, 244)
 
         if is_new_track and self.live_lyrics_enabled and title:
             self._lyrics.get_snapshot(
@@ -291,7 +308,7 @@ class MediaModule(BaseModule):
 
     def extract_album_accent_color(self, img: QImage) -> QColor:
         if img.isNull():
-            return QColor(255, 255, 255)
+            return QColor(232, 236, 244)
 
         scaled = img.scaled(16, 16, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
         
@@ -326,14 +343,16 @@ class MediaModule(BaseModule):
             best_color = QColor(avg_r, avg_g, avg_b)
 
         h, s, v, a = best_color.getHsv()
-        if v < 150:
-            best_color.setHsv(h, max(s, 140), 180, a)
+        if h < 0 or s < 24:
+            return QColor(232, 236, 244)
+        if v < 170:
+            best_color.setHsv(h, max(s, 145), 192, a)
 
         return best_color
 
     def paint_idle(self, painter: QPainter, rect: QRect, anim_step: int):
-        art_size = 32
-        art_x, art_y = 10, (48 - art_size) // 2
+        art_size = 24
+        art_x, art_y = 7, (rect.height() - art_size) // 2
         if self.media_thumb_pixmap:
             scaled_pix = self.media_thumb_pixmap.scaled(art_size, art_size, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
             crop_rect = QRect((scaled_pix.width() - art_size) // 2, (scaled_pix.height() - art_size) // 2, art_size, art_size)
@@ -342,31 +361,39 @@ class MediaModule(BaseModule):
             painter.setBrush(brush)
         else:
             painter.setBrush(QColor(200, 200, 200, 200))
-        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setPen(QPen(QColor(255, 255, 255, 34), 0.8))
         painter.drawRoundedRect(art_x, art_y, art_size, art_size, int(art_size/2), int(art_size/2))
         
-        if self.is_playing and not (hasattr(self.island, 'is_camera_active') and self.island.is_camera_active()):
-            painter.setBrush(self.accent_color if self.accent_color else QColor(255, 255, 255))
-            vis_x = rect.width() - 36
-            for i in range(4):
-                h = 4 + 6 * abs(math.cos((anim_step * 0.15) + (i * 0.8)))
-                y = (rect.height() - h) / 2
-                painter.drawRoundedRect(int(vis_x + (i*5)), int(y), 2, int(h), 1, 1)
+        if not (hasattr(self.island, 'is_camera_active') and self.island.is_camera_active()):
+            vis_x = rect.width() - 28
+            painter.setPen(Qt.PenStyle.NoPen)
+            if self.is_playing:
+                painter.setBrush(self._resolved_accent_color())
+                for i in range(4):
+                    h = 3 + 7 * abs(math.cos((anim_step * 0.15) + (i * 0.8)))
+                    y = (rect.height() - h) / 2
+                    painter.drawRoundedRect(int(vis_x + (i*4)), int(y), 2, int(h), 1, 1)
+            else:
+                painter.setBrush(QColor(180, 188, 204, 155))
+                for i in range(4):
+                    h = 3
+                    y = (rect.height() - h) / 2
+                    painter.drawRoundedRect(int(vis_x + (i*4)), int(y), 2, int(h), 1, 1)
 
     def _get_expanded_layout(self, width: int, height: int, has_inline_lyric: bool):
         is_stage = self.lyrics_stage
-        bar_y = height - (56 if is_stage else (56 if has_inline_lyric else 62))
-        button_y = height - (26 if (is_stage or has_inline_lyric) else 28)
-        line_x = 52 if is_stage else 54
+        bar_y = height - (48 if is_stage else (48 if has_inline_lyric else 52))
+        button_y = height - (22 if (is_stage or has_inline_lyric) else 24)
+        line_x = 54 if is_stage else 56
         line_w = max(80, width - (line_x * 2))
         btn_w, btn_h = (26, 20) if is_stage else (24, 19)
         vis_x = width - (36 if is_stage else 38)
         ly_x = vis_x - btn_w - 10
         if is_stage:
-            art_x, art_y, art_size = 16, 12, 26
+            art_x, art_y, art_size = 18, 10, 26
             ly_y = art_y + (art_size - btn_h) // 2
         else:
-            art_x, art_y, art_size = 18, 16, 48
+            art_x, art_y, art_size = 18, 12, 44
             ly_y = art_y + (art_size - btn_h) // 2
         return {
             "is_stage": is_stage,
@@ -381,19 +408,28 @@ class MediaModule(BaseModule):
             "button_y": button_y,
         }
 
-    def _draw_lyrics_badge(self, painter: QPainter, btn_rect: QRect, has_lyrics: bool, active_stage: bool):
+    def _draw_lyrics_badge(self, painter: QPainter, btn_rect: QRect, has_lyrics: bool, active_stage: bool, accent: QColor, hovered: bool = False):
         painter.save()
         radius = btn_rect.height() / 2.0
+        lum = 0.299 * accent.red() + 0.587 * accent.green() + 0.114 * accent.blue()
+        hi_col = self._blend_colors(accent, QColor(255, 255, 255), 0.30)
+
         if active_stage:
-            painter.setBrush(QColor(56, 189, 248, 230))
+            fill_col = self._blend_colors(accent, QColor(255, 255, 255), 0.10 if hovered else 0.0, alpha=245 if hovered else 228)
+            painter.setBrush(fill_col)
             painter.setPen(Qt.PenStyle.NoPen)
-            icon_col = QColor(10, 14, 22, 255)
+            icon_col = QColor(14, 14, 18, 250) if lum >= 148.0 else QColor(255, 255, 255, 250)
         else:
-            bg_a = 38 if has_lyrics else 22
-            border_a = 80 if has_lyrics else 40
-            painter.setBrush(QColor(255, 255, 255, bg_a))
-            painter.setPen(QPen(QColor(255, 255, 255, border_a), 1.0))
-            icon_col = QColor(120, 220, 255, 255) if has_lyrics else QColor(185, 195, 212, 210)
+            if has_lyrics:
+                bg_col = QColor(accent.red(), accent.green(), accent.blue(), 52 if hovered else 32)
+                border_col = QColor(accent.red(), accent.green(), accent.blue(), 150 if hovered else 96)
+                icon_col = QColor(hi_col.red(), hi_col.green(), hi_col.blue(), 248)
+            else:
+                bg_col = QColor(255, 255, 255, 36 if hovered else 20)
+                border_col = QColor(255, 255, 255, 78 if hovered else 40)
+                icon_col = QColor(195, 200, 212, 225 if hovered else 195)
+            painter.setBrush(bg_col)
+            painter.setPen(QPen(border_col, 1.0))
         painter.drawRoundedRect(QRectF(btn_rect), radius, radius)
 
         cx = btn_rect.center().x()
@@ -446,13 +482,13 @@ class MediaModule(BaseModule):
         lyr: dict,
         ease_b: float,
         slide_dy: float,
+        accent: QColor,
     ):
         lyr_status = str(lyr.get("status") or "none")
         lyr_cur = str(lyr.get("current") or "").strip()
         lyr_prev = str(lyr.get("prev") or "").strip()
         lyr_next = str(lyr.get("next") or "").strip()
         max_w = max(120, rect.width() - 48)
-        cx = rect.width() // 2
 
         painter.save()
         if not is_stage:
@@ -462,13 +498,16 @@ class MediaModule(BaseModule):
             f_inl = QFont('Segoe UI', 10, QFont.Weight.DemiBold)
             painter.setFont(f_inl)
             fm = QFontMetrics(f_inl)
-            lines = self._wrap_lines(fm, lyr_cur, max_w, 2)
+            avail_inl = max(16, zone_bot - zone_top)
+            max_inl_lines = 2 if avail_inl >= 34 else 1
+            lines = self._wrap_lines(fm, lyr_cur, max_w, max_inl_lines)
             lh = fm.height() + 1
             total_h = len(lines) * lh
             mid_y = (zone_top + zone_bot) / 2.0 + (slide_dy * 0.7)
             y0 = mid_y - total_h / 2.0
             alpha = int(90 + 165 * ease_b)
-            painter.setPen(QColor(224, 240, 255, alpha))
+            inl_col = self._blend_colors(QColor(255, 255, 255), accent, 0.22, alpha=alpha)
+            painter.setPen(inl_col)
             for i, ln in enumerate(lines):
                 painter.drawText(QRect(24, int(round(y0 + i * lh)), rect.width() - 48, lh), Qt.AlignmentFlag.AlignCenter, ln)
             painter.restore()
@@ -478,7 +517,7 @@ class MediaModule(BaseModule):
             msg = "Fetching synced lyrics…" if lyr_status == "loading" else "No synced lyrics for this track"
             f_fb = QFont('Segoe UI', 11, QFont.Weight.DemiBold)
             painter.setFont(f_fb)
-            painter.setPen(QColor(180, 190, 210, 235))
+            painter.setPen(QColor(186, 190, 200, 235))
             painter.drawText(QRect(24, zone_top, rect.width() - 48, max(24, zone_bot - zone_top)), Qt.AlignmentFlag.AlignCenter, msg)
             painter.restore()
             return
@@ -522,7 +561,7 @@ class MediaModule(BaseModule):
 
         if prev_lines:
             painter.setFont(f_prev)
-            painter.setPen(QColor(135, 146, 168, int(215 * (0.55 + 0.45 * ease_b))))
+            painter.setPen(self._blend_colors(QColor(145, 148, 158), accent, 0.10, alpha=int(215 * (0.55 + 0.45 * ease_b))))
             dy_p = slide_dy * 0.6
             for ln in prev_lines:
                 painter.drawText(QRect(24, int(round(cur_y + dy_p)), rect.width() - 48, lh_side), Qt.AlignmentFlag.AlignCenter, ln)
@@ -530,7 +569,8 @@ class MediaModule(BaseModule):
             cur_y += gap_blk
 
         painter.setFont(f_cur)
-        painter.setPen(QColor(255, 255, 255, int(95 + 160 * ease_b)))
+        cur_col = self._blend_colors(QColor(255, 255, 255), accent, 0.12, alpha=int(95 + 160 * ease_b))
+        painter.setPen(cur_col)
         for ln in cur_lines:
             painter.drawText(QRect(24, int(round(cur_y + slide_dy)), rect.width() - 48, lh_cur), Qt.AlignmentFlag.AlignCenter, ln)
             cur_y += lh_cur
@@ -538,7 +578,7 @@ class MediaModule(BaseModule):
         if next_lines:
             cur_y += gap_blk
             painter.setFont(f_next)
-            painter.setPen(QColor(186, 196, 214, int(80 + 160 * ease_b)))
+            painter.setPen(self._blend_colors(QColor(190, 194, 204), accent, 0.10, alpha=int(80 + 160 * ease_b)))
             dy_n = slide_dy * 0.8
             for ln in next_lines:
                 painter.drawText(QRect(24, int(round(cur_y + dy_n)), rect.width() - 48, lh_side), Qt.AlignmentFlag.AlignCenter, ln)
@@ -550,9 +590,24 @@ class MediaModule(BaseModule):
         lyr = self._get_lyrics_snapshot(trigger_fetch=self.live_lyrics_enabled)
         lyr_cur = str(lyr.get("current") or "").strip()
         is_stage = self.lyrics_stage
-        has_inline_lyric = bool(not is_stage and self.live_lyrics_enabled and lyr_cur and rect.height() >= 165)
+        has_inline_lyric = bool(not is_stage and self.live_lyrics_enabled and lyr_cur and rect.height() >= 135)
         layout = self._get_expanded_layout(rect.width(), rect.height(), has_inline_lyric)
         self._lyrics_btn_rect = layout["btn_rect"]
+        accent = self._resolved_accent_color()
+
+        # Soft ambient album-art wash emanating from artwork
+        painter.save()
+        glow_cx = layout["art_x"] + layout["art_size"] * 0.5
+        glow_cy = layout["art_y"] + layout["art_size"] * 0.5
+        glow_r = max(145.0, rect.width() * 0.40)
+        aura = QRadialGradient(QPointF(glow_cx, glow_cy), glow_r)
+        aura.setColorAt(0.0, QColor(accent.red(), accent.green(), accent.blue(), 36 if is_stage else 40))
+        aura.setColorAt(0.46, QColor(accent.red(), accent.green(), accent.blue(), 13))
+        aura.setColorAt(1.0, QColor(accent.red(), accent.green(), accent.blue(), 0))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(aura))
+        painter.drawRect(rect.adjusted(-24, 0, 24, 0))
+        painter.restore()
 
         # Smooth slide + fade transition whenever the active lyric changes
         now_m = time.monotonic()
@@ -578,8 +633,9 @@ class MediaModule(BaseModule):
             painter.setBrush(brush)
         else:
             painter.setBrush(QColor(200, 200, 200, 200))
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.drawRoundedRect(art_x, art_y, art_size, art_size, 7 if is_stage else 11, 7 if is_stage else 11)
+        painter.setPen(QPen(QColor(255, 255, 255, 36), 1.0))
+        art_rad = 7 if is_stage else 11
+        painter.drawRoundedRect(art_x, art_y, art_size, art_size, art_rad, art_rad)
         
         raw_title = self.media_title.strip() if self.media_title else ""
         title = raw_title if raw_title and raw_title != "Live Activity" else self.media_app_name
@@ -595,7 +651,7 @@ class MediaModule(BaseModule):
             hdr_txt = f"{title} — {raw_artist}" if raw_artist else title
             f_hdr = QFont('Segoe UI', 10, QFont.Weight.DemiBold)
             painter.setFont(f_hdr)
-            painter.setPen(QColor(220, 226, 238))
+            painter.setPen(self._blend_colors(QColor(238, 240, 245), accent, 0.14))
             elided = QFontMetrics(f_hdr).elidedText(hdr_txt, Qt.TextElideMode.ElideRight, max_text_w)
             painter.drawText(QRect(text_x, art_y, max_text_w, art_size), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, elided)
         else:
@@ -607,17 +663,20 @@ class MediaModule(BaseModule):
                 painter.drawText(QRect(text_x, art_y, max_text_w, art_size), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, elided_t)
             else:
                 painter.drawText(QRect(text_x, art_y + 4, max_text_w, 22), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, elided_t)
-                painter.setPen(QColor(185, 192, 206))
+                painter.setPen(self._blend_colors(QColor(188, 192, 202), accent, 0.18))
                 f_art = QFont('Segoe UI', 9)
                 painter.setFont(f_art)
                 elided_a = QFontMetrics(f_art).elidedText(raw_artist, Qt.TextElideMode.ElideRight, max_text_w)
                 painter.drawText(QRect(text_x, art_y + 24, max_text_w, 20), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, elided_a)
 
-        # Lyrics toggle badge button
-        self._draw_lyrics_badge(painter, layout["btn_rect"], bool(lyr_cur), is_stage)
+        # Lyrics toggle badge button (album-colored, zero hardcoded blue)
+        mouse_in = bool(self.island.underMouse()) if hasattr(self.island, 'underMouse') else True
+        hx, hy = (self._hover_pos.x(), self._hover_pos.y()) if mouse_in else (-1.0, -1.0)
+        btn_hov = layout["btn_rect"].adjusted(-4, -4, 4, 4).contains(int(hx), int(hy))
+        self._draw_lyrics_badge(painter, layout["btn_rect"], bool(lyr_cur), is_stage, accent, hovered=btn_hov)
         
         if self.is_playing and not (hasattr(self.island, 'is_camera_active') and self.island.is_camera_active()):
-            painter.setBrush(self.accent_color if self.accent_color else QColor(255, 255, 255))
+            painter.setBrush(accent)
             painter.setPen(Qt.PenStyle.NoPen)
             vis_x = layout["vis_x"]
             vis_cy = art_y + art_size / 2.0
@@ -629,9 +688,9 @@ class MediaModule(BaseModule):
         # Lyrics rendering zone (stage view or single inline line)
         bar_y = layout["bar_y"]
         if is_stage:
-            self._draw_lyrics_zone(painter, rect, art_y + art_size + 6, bar_y - 12, True, lyr, ease_b, slide_dy)
+            self._draw_lyrics_zone(painter, rect, art_y + art_size + 6, bar_y - 10, True, lyr, ease_b, slide_dy, accent)
         elif has_inline_lyric:
-            self._draw_lyrics_zone(painter, rect, art_y + art_size + 4, bar_y - 8, False, lyr, ease_b, slide_dy)
+            self._draw_lyrics_zone(painter, rect, art_y + art_size + 3, bar_y - 6, False, lyr, ease_b, slide_dy, accent)
 
         line_x = layout["line_x"]
         line_w = layout["line_w"]
@@ -642,13 +701,13 @@ class MediaModule(BaseModule):
         t_rem = f"-{fmt(rem)}" if rem > 0 else "0:00"
         
         painter.setFont(QFont('Segoe UI', 8))
-        painter.setPen(QColor(175, 182, 198))
+        painter.setPen(QColor(178, 182, 194))
         painter.drawText(QRect(line_x - 38, bar_y - 9, 32, 18), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, t_curr)
         painter.drawText(QRect(line_x + line_w + 6, bar_y - 9, 36, 18), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, t_rem)
         
         bar_h = 5
         bar_top = bar_y - bar_h / 2.0
-        painter.setBrush(QColor(255, 255, 255, 58))
+        painter.setBrush(QColor(255, 255, 255, 48))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.drawRoundedRect(QRectF(line_x, bar_top, line_w, bar_h), bar_h / 2.0, bar_h / 2.0)
         
@@ -658,22 +717,44 @@ class MediaModule(BaseModule):
             else:
                 pct = min(1.0, max(0.0, self.media_pos / self.media_end))
             fill_w = max(0.0, line_w * pct)
-            painter.setBrush(QColor(255, 255, 255, 245))
+            bar_tip = self._blend_colors(accent, QColor(255, 255, 255), 0.22, alpha=245)
+            bar_start = QColor(accent.red(), accent.green(), accent.blue(), 235)
             if fill_w > 0:
-                painter.drawRoundedRect(QRectF(line_x, bar_top, max(float(bar_h), fill_w), bar_h), bar_h / 2.0, bar_h / 2.0)
+                eff_fw = max(float(bar_h), fill_w)
+                bar_grad = QLinearGradient(line_x, bar_y, line_x + eff_fw, bar_y)
+                bar_grad.setColorAt(0.0, bar_start)
+                bar_grad.setColorAt(1.0, bar_tip)
+                painter.setBrush(QBrush(bar_grad))
+                painter.drawRoundedRect(QRectF(line_x, bar_top, eff_fw, bar_h), bar_h / 2.0, bar_h / 2.0)
             knob_r = 4.5 if self.dragging_progress else 3.5
             knob_x = max(line_x + knob_r, min(line_x + line_w - knob_r, line_x + fill_w))
+            if self.dragging_progress:
+                painter.setBrush(QColor(accent.red(), accent.green(), accent.blue(), 75))
+                painter.drawEllipse(QRectF(knob_x - knob_r - 3.0, bar_y - knob_r - 3.0, (knob_r + 3.0) * 2.0, (knob_r + 3.0) * 2.0))
+            painter.setBrush(self._blend_colors(accent, QColor(255, 255, 255), 0.78, alpha=255))
             painter.drawEllipse(QRectF(knob_x - knob_r, bar_y - knob_r, knob_r * 2.0, knob_r * 2.0))
 
         button_y = layout["button_y"]
         center_x = rect.width() // 2
+        bh = 15 if is_stage else 16
+        bhalf = bh // 2
+        span = 50 if is_stage else 54
+
+        # Subtle album-tinted hover halo on hovered transport buttons
+        for cx_btn in (center_x - span, center_x, center_x + span):
+            if abs(hx - cx_btn) <= 18.0 and abs(hy - button_y) <= 16.0:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(accent.red(), accent.green(), accent.blue(), 36))
+                painter.drawEllipse(QRectF(cx_btn - 15.0, button_y - 13.0, 30.0, 26.0))
+                break
+
         pen = QPen(QColor(255, 255, 255))
         pen.setWidth(2)
         pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
         painter.setPen(pen)
         painter.setBrush(QColor(255, 255, 255))
         
-        bh = 16 if is_stage else 18
+        bh = 15 if is_stage else 16
         bhalf = bh // 2
         span = 50 if is_stage else 54
         px = center_x - span
@@ -697,11 +778,13 @@ class MediaModule(BaseModule):
 
     def on_mouse_press(self, x: int, y: int, state: str):
         if state == "mini_player":
-            w, h = self.island.width(), self.island.height()
+            ear_off = int(round(14.0 * max(0.0, float(getattr(self.island, '_notch_t', 0.0)))))
+            w = max(120, self.island.width() - ear_off * 2)
+            h = self.island.height()
             has_inline = bool(
                 not self.lyrics_stage
                 and self.live_lyrics_enabled
-                and h >= 165
+                and h >= 135
             )
             layout = self._get_expanded_layout(w, h, has_inline)
             center_x = w // 2
@@ -826,9 +909,12 @@ class MediaModule(BaseModule):
                 return
 
     def on_mouse_move(self, x: int, y: int, state: str):
+        self._hover_pos = QPointF(float(x), float(y))
         if self.dragging_progress and state == "mini_player" and self.media_end > 0:
-            line_x = 52 if self.lyrics_stage else 54
-            line_w = max(80, self.island.width() - (line_x * 2))
+            line_x = 54 if self.lyrics_stage else 56
+            ear_off = int(round(14.0 * max(0.0, float(getattr(self.island, '_notch_t', 0.0)))))
+            content_w = max(120, self.island.width() - ear_off * 2)
+            line_w = max(80, content_w - (line_x * 2))
             click_x = x - line_x
             self.drag_pct = max(0.0, min(1.0, click_x / line_w))
             self.island.update()

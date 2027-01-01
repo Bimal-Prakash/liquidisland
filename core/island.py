@@ -7,17 +7,27 @@ import ctypes
 from ctypes import wintypes
 from typing import List, Optional
 # pyrefly: ignore [missing-import]
-from PyQt6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QApplication, QWidget
 # pyrefly: ignore [missing-import]
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QPropertyAnimation, QRect, QRectF, QPoint, QEasingCurve
+from PySide6.QtCore import Qt, QTimer, Signal, QPropertyAnimation, QVariantAnimation, QRect, QRectF, QPoint, QEasingCurve
 # pyrefly: ignore [missing-import]
-from PyQt6.QtGui import QPainter, QColor, QPen, QBrush, QLinearGradient, QCursor
+from PySide6.QtGui import QPainter, QColor, QPen, QBrush, QLinearGradient, QCursor, QPainterPath
 
 LOGGER = logging.getLogger("isleglass.island")
 
+def _as_bool(val, default=False):
+    if isinstance(val, bool):
+        return val
+    if val is None:
+        return default
+    if isinstance(val, (int, float)):
+        return bool(val)
+    return str(val).strip().lower() in ("1", "true", "yes", "on")
+
 class IsleGlass(QWidget):
-    state_changed_signal = pyqtSignal(str)
-    popup_requested_signal = pyqtSignal(object, int)
+    state_changed_signal = Signal(str)
+    popup_requested_signal = Signal(object, int)
+    update_available_signal = Signal(object)
 
     def __init__(self):
         super().__init__()
@@ -28,9 +38,10 @@ class IsleGlass(QWidget):
             self.setWindowIcon(icon)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setMouseTracking(True)
+        self.setAcceptDrops(True)
         
         self.current_state = "idle"
-        self.height_ = 48
+        self.height_ = 36
         
         self.modules = []
         self.cycle_list = [None]
@@ -38,13 +49,15 @@ class IsleGlass(QWidget):
         self.active_module = None
         
         # pyrefly: ignore [missing-import]
-        from PyQt6.QtCore import QSettings
+        from PySide6.QtCore import QSettings
         settings = QSettings("IsleGlass", "Settings")
         self.scroll_sensitivity = int(settings.value("scroll_sensitivity", 37))
         self.appearance_mode = str(settings.value("appearance_mode", "glass")).lower()
         if self.appearance_mode not in ("glass", "black"):
             self.appearance_mode = "glass"
-        self.auto_hide_fullscreen = bool(settings.value("auto_hide_fullscreen", True, type=bool))
+        self.auto_hide_fullscreen = _as_bool(settings.value("auto_hide_fullscreen", True), True)
+        self.merge_top_on_expand = _as_bool(settings.value("merge_top_on_expand", True), True)
+        self.auto_check_updates = _as_bool(settings.value("auto_check_updates", True), True)
         self.target_screen_index = int(settings.value("target_screen_index", -1))
         self.y_pos = max(0, min(48, int(settings.value("y_pos", 10))))
         self._hidden_for_fullscreen = False
@@ -52,6 +65,12 @@ class IsleGlass(QWidget):
         self._settings_dialog = None
         self._quitting = False
         self._menu_open = False
+        self._share_ui_open = False
+        self._pinned_expanded = False
+        self._hard_locked = False
+        self._notch_t = 0.0
+        self._notch_anim = None
+        self.latest_update_info = None
         
         # Initial geometry & monitor tracking
         app = QApplication.instance()
@@ -65,7 +84,7 @@ class IsleGlass(QWidget):
             primary_screen.logicalDotsPerInchChanged.connect(self.reposition_to_top_center)
         screen_geo = self._get_target_screen_geometry()
         self.center_x = screen_geo.left() + (screen_geo.width() // 2)
-        self.setGeometry(self.center_x - 60, screen_geo.top() + self.y_pos, 120, self.height_)
+        self.setGeometry(self.center_x - 69, screen_geo.top() + self.y_pos, 138, self.height_)
 
         # Animation state
         self.anim_step = 0
@@ -92,7 +111,7 @@ class IsleGlass(QWidget):
 
     def set_display_position(self, screen_index: int, y_offset: int):
         # pyrefly: ignore [missing-import]
-        from PyQt6.QtCore import QSettings
+        from PySide6.QtCore import QSettings
         self.target_screen_index = int(screen_index)
         self.y_pos = max(0, min(48, int(y_offset)))
         settings = QSettings("IsleGlass", "Settings")
@@ -102,12 +121,19 @@ class IsleGlass(QWidget):
 
     def set_auto_hide_fullscreen(self, enabled: bool):
         # pyrefly: ignore [missing-import]
-        from PyQt6.QtCore import QSettings
+        from PySide6.QtCore import QSettings
         self.auto_hide_fullscreen = bool(enabled)
         QSettings("IsleGlass", "Settings").setValue("auto_hide_fullscreen", self.auto_hide_fullscreen)
         if not self.auto_hide_fullscreen and self._hidden_for_fullscreen:
             self._hidden_for_fullscreen = False
             self.show()
+
+    def set_merge_top_on_expand(self, enabled: bool):
+        # pyrefly: ignore [missing-import]
+        from PySide6.QtCore import QSettings
+        self.merge_top_on_expand = bool(enabled)
+        QSettings("IsleGlass", "Settings").setValue("merge_top_on_expand", self.merge_top_on_expand)
+        self.animate_state_change(self.current_state)
 
     def _is_fullscreen_active(self) -> bool:
         """Detect fullscreen games/videos/presentations on the target monitor."""
@@ -199,32 +225,153 @@ class IsleGlass(QWidget):
         self.popup_timer.start(duration_ms)
 
     def _on_popup_timeout(self):
-        if self.current_state == "mini_player":
+        if self.current_state == "mini_player" and not self._pinned_expanded and not self._hard_locked:
             self.state_changed_signal.emit("idle")
 
 
     def register_module(self, module_class):
+        # pyrefly: ignore [missing-import]
+        from PySide6.QtCore import QSettings
         mod = module_class(self)
+        cls_name = mod.__class__.__name__
+        settings = QSettings("IsleGlass", "Settings")
+        enabled = _as_bool(settings.value(f"enabled_modules/{cls_name}", True), True)
+        if cls_name == "TimeModule":
+            enabled = True
+        mod._enabled = enabled
         self.modules.append(mod)
         self.modules.sort(key=lambda m: m.priority, reverse=True)
         self.rebuild_cycle_list()
-        mod.on_start()
+        if mod._enabled:
+            mod.on_start()
+
+    def is_module_enabled(self, mod) -> bool:
+        return bool(getattr(mod, '_enabled', True))
+
+    def set_module_enabled(self, mod, enabled: bool):
+        # pyrefly: ignore [missing-import]
+        from PySide6.QtCore import QSettings
+        cls_name = mod.__class__.__name__
+        if cls_name == "TimeModule":
+            enabled = True
+        enabled = bool(enabled)
+        if getattr(mod, '_enabled', True) == enabled:
+            return
+        mod._enabled = enabled
+        QSettings("IsleGlass", "Settings").setValue(f"enabled_modules/{cls_name}", enabled)
+        if enabled:
+            try:
+                mod.on_start()
+            except Exception as exc:
+                LOGGER.warning("Failed starting module %s: %s", cls_name, exc)
+        else:
+            try:
+                mod.on_stop()
+            except Exception as exc:
+                LOGGER.warning("Failed stopping module %s: %s", cls_name, exc)
+        self.current_slot = 0
+        self.rebuild_cycle_list()
+        self.active_module = self.get_active_module()
+        self.animate_state_change(self.current_state)
+
+    _CYCLE_ORDER = (
+        "ControlModule",
+        "WifiModule",
+        "BluetoothModule",
+        "ShelfModule",
+        "TimerModule",
+        "CameraModule",
+        "BatteryModule",
+    )
 
     def rebuild_cycle_list(self):
-        self.cycle_list = [None]
-        for m in self.modules:
-            if getattr(m, 'is_cycleable', False):
-                self.cycle_list.append(m)
+        order_idx = {name: i for i, name in enumerate(self._CYCLE_ORDER)}
+        cycleable = [
+            m for m in self.modules
+            if self.is_module_enabled(m) and getattr(m, 'is_cycleable', False)
+        ]
+        cycleable.sort(key=lambda m: order_idx.get(m.__class__.__name__, len(order_idx)))
+        self.cycle_list = [None] + cycleable
 
     def get_active_module(self):
         if getattr(self, 'current_slot', 0) > 0 and self.current_slot < len(self.cycle_list):
             return self.cycle_list[self.current_slot]
-            
-        for mod in self.modules:
-            if not getattr(mod, 'is_cycleable', False) and mod.is_active():
+
+        candidates = [m for m in self.modules if self.is_module_enabled(m)]
+        candidates.sort(key=lambda m: m.priority, reverse=True)
+        for mod in candidates:
+            is_non_cycle = not getattr(mod, 'is_cycleable', False)
+            live_fn = getattr(mod, 'has_live_activity', None)
+            is_live = bool(live_fn()) if callable(live_fn) else False
+            if (is_non_cycle and mod.is_active()) or is_live:
                 return mod
-                
+
+        for mod in reversed(candidates):
+            return mod
         return self.modules[-1] if self.modules else None
+
+    def set_auto_check_updates(self, enabled: bool):
+        # pyrefly: ignore [missing-import]
+        from PySide6.QtCore import QSettings
+        self.auto_check_updates = bool(enabled)
+        QSettings("IsleGlass", "Settings").setValue("auto_check_updates", self.auto_check_updates)
+
+    def start_background_update_check(self):
+        if not getattr(self, 'auto_check_updates', True):
+            return
+        import threading
+        def _run():
+            try:
+                from core.updater import check_for_updates
+                info = check_for_updates(timeout_s=5.0)
+                self.latest_update_info = info
+                if info.available:
+                    LOGGER.info("Update available: v%s", info.latest_version)
+                    self.update_available_signal.emit(info)
+            except Exception as exc:
+                LOGGER.debug("Startup update check failed: %s", exc)
+        threading.Thread(target=_run, name="isleglass-update-check", daemon=True).start()
+
+    @staticmethod
+    def _startup_command() -> str:
+        if getattr(sys, 'frozen', False):
+            return f'"{sys.executable}"'
+        py_path = Path(sys.executable) if 'Path' in globals() else __import__('pathlib').Path(sys.executable)
+        pythonw = py_path.with_name("pythonw.exe")
+        exe = str(pythonw) if pythonw.exists() else str(py_path)
+        main_py = str(__import__('pathlib').Path(__file__).resolve().parent.parent / "main.py")
+        return f'"{exe}" "{main_py}"'
+
+    @staticmethod
+    def is_startup_enabled() -> bool:
+        try:
+            key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_READ)
+            try:
+                val, _ = winreg.QueryValueEx(key, "IsleGlass")
+                return bool(val)
+            finally:
+                winreg.CloseKey(key)
+        except OSError:
+            return False
+
+    @classmethod
+    def set_startup_enabled(cls, enabled: bool) -> bool:
+        try:
+            key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_SET_VALUE)
+            try:
+                if enabled:
+                    winreg.SetValueEx(key, "IsleGlass", 0, winreg.REG_SZ, cls._startup_command())
+                else:
+                    try:
+                        winreg.DeleteValue(key, "IsleGlass")
+                    except FileNotFoundError:
+                        pass
+                return True
+            finally:
+                winreg.CloseKey(key)
+        except OSError as exc:
+            LOGGER.warning("Failed updating Windows startup key: %s", exc)
+            return False
 
     def enable_windows_acrylic(self):
         try:
@@ -290,11 +437,17 @@ class IsleGlass(QWidget):
                     self.animate_state_change(self.current_state)
             
         for mod in self.modules:
-            if hasattr(mod, 'on_tick'):
+            if self.is_module_enabled(mod) and hasattr(mod, 'on_tick'):
                 mod.on_tick(self.anim_step)
             
-        # Global click detection for dismissal
-        if self.current_state == "mini_player" and not self._is_dragging_active() and not self._menu_open:
+        # Global click detection for dismissal (skipped when double-click hard-locked or Share UI open)
+        if (
+            self.current_state == "mini_player"
+            and not self._hard_locked
+            and not self._share_ui_open
+            and not self._is_dragging_active()
+            and not self._menu_open
+        ):
             state = ctypes.windll.user32.GetAsyncKeyState(0x01)
             if state & 0x8000:
                 cursor_pos = QCursor.pos()
@@ -306,6 +459,8 @@ class IsleGlass(QWidget):
     def animate_state_change(self, new_state):
         if hasattr(self, 'geom_anim') and self.geom_anim.state() == QPropertyAnimation.State.Running:
             self.geom_anim.stop()
+        if self._notch_anim is not None and self._notch_anim.state() == QVariantAnimation.State.Running:
+            self._notch_anim.stop()
 
         if new_state == "ready":
             def _initial_show():
@@ -317,6 +472,8 @@ class IsleGlass(QWidget):
             new_state = "idle"
             
         if new_state == "idle":
+            self._pinned_expanded = False
+            self._hard_locked = False
             self.current_slot = 0
             for mod in self.modules:
                 if getattr(mod, 'lyrics_stage', False):
@@ -335,17 +492,25 @@ class IsleGlass(QWidget):
         if not self.active_module:
             return
 
+        merge_active = (new_state == "mini_player") and getattr(self, 'merge_top_on_expand', True)
+        target_notch_t = 1.0 if merge_active else 0.0
+        ear_pad = 14 if merge_active else 0
+
         if new_state == "idle":
             target_width, target_height = self.active_module.get_idle_size()
         else: # mini_player
-            target_width, target_height = self.active_module.get_expanded_size()
+            mod_w, target_height = self.active_module.get_expanded_size()
+            target_width = mod_w + (ear_pad * 2)
             
         scr = self._get_target_screen() or QApplication.primaryScreen()
         screen_geo = scr.availableGeometry() if scr else QRect(0, 0, 1920, 1080)
         full_geo = scr.geometry() if scr else QRect(0, 0, 1920, 1080)
         self.center_x = full_geo.left() + (full_geo.width() // 2)
-        target_x = max(screen_geo.left(), min(self.center_x - (target_width // 2), screen_geo.right() - target_width + 1))
-        target_y = max(full_geo.top(), min(full_geo.top() + self.y_pos, screen_geo.bottom() - target_height + 1))
+        target_x = max(full_geo.left(), min(self.center_x - (target_width // 2), full_geo.right() - target_width + 1))
+        if merge_active:
+            target_y = full_geo.top()
+        else:
+            target_y = max(full_geo.top(), min(full_geo.top() + self.y_pos, screen_geo.bottom() - target_height + 1))
         
         self.geom_anim = QPropertyAnimation(self, b"geometry")
         self.geom_anim.setDuration(250)
@@ -353,6 +518,14 @@ class IsleGlass(QWidget):
         self.geom_anim.setStartValue(self.geometry())
         self.geom_anim.setEndValue(QRect(target_x, target_y, target_width, target_height))
         self.geom_anim.start()
+
+        self._notch_anim = QVariantAnimation(self)
+        self._notch_anim.setDuration(250)
+        self._notch_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._notch_anim.setStartValue(float(self._notch_t))
+        self._notch_anim.setEndValue(float(target_notch_t))
+        self._notch_anim.valueChanged.connect(lambda v: setattr(self, '_notch_t', float(v)))
+        self._notch_anim.start()
 
     def _get_corner_radius(self, rect: QRect) -> float:
         max_r = min(rect.width(), rect.height()) / 2.0
@@ -367,9 +540,44 @@ class IsleGlass(QWidget):
         mode = "black" if str(mode).lower() == "black" else "glass"
         self.appearance_mode = mode
         # pyrefly: ignore [missing-import]
-        from PyQt6.QtCore import QSettings
+        from PySide6.QtCore import QSettings
         QSettings("IsleGlass", "Settings").setValue("appearance_mode", mode)
         self.update()
+
+    @staticmethod
+    def _build_mac_notch_paths(rect_f: QRectF, ear_r: float, bottom_r: float) -> tuple[QPainterPath, QPainterPath]:
+        """Build MacBook-style notch fill path (top flush at y=0 with concave ears) and open rim path."""
+        w = rect_f.width()
+        h = rect_f.height()
+        ear = max(2.0, min(ear_r, (w - 20.0) / 2.0, h * 0.35))
+        br = max(2.0, min(bottom_r, (w - ear * 2.0) / 2.0, h - ear - 2.0))
+        k = 0.55228  # cubic Bezier circular arc approximation
+
+        fill = QPainterPath()
+        fill.moveTo(0.0, 0.0)
+        fill.cubicTo(ear * 0.58, 0.0, ear, ear * 0.42, ear, ear)
+        fill.lineTo(ear, h - br)
+        fill.cubicTo(ear, h - br * (1.0 - k), ear + br * (1.0 - k), h, ear + br, h)
+        fill.lineTo(w - ear - br, h)
+        fill.cubicTo(w - ear - br * (1.0 - k), h, w - ear, h - br * (1.0 - k), w - ear, h - br)
+        fill.lineTo(w - ear, ear)
+        fill.cubicTo(w - ear, ear * 0.42, w - ear * 0.58, 0.0, w, 0.0)
+        fill.closeSubpath()
+
+        # Open rim stroke (no line across top edge y=0 so it merges cleanly into display top)
+        ins = 0.75
+        hb = h - ins
+        br_i = max(1.5, br - ins)
+        rim = QPainterPath()
+        rim.moveTo(0.5, ins)
+        rim.cubicTo(ear * 0.58, ins, ear + ins, ear * 0.42, ear + ins, ear)
+        rim.lineTo(ear + ins, hb - br_i)
+        rim.cubicTo(ear + ins, hb - br_i * (1.0 - k), ear + ins + br_i * (1.0 - k), hb, ear + ins + br_i, hb)
+        rim.lineTo(w - ear - ins - br_i, hb)
+        rim.cubicTo(w - ear - ins - br_i * (1.0 - k), hb, w - ear - ins, hb - br_i * (1.0 - k), w - ear - ins, hb - br_i)
+        rim.lineTo(w - ear - ins, ear)
+        rim.cubicTo(w - ear - ins, ear * 0.42, w - ear * 0.58, ins, w - 0.5, ins)
+        return fill, rim
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -377,21 +585,49 @@ class IsleGlass(QWidget):
         rect = self.rect()
         radius = self._get_corner_radius(rect)
         rect_f = QRectF(rect)
+        notch_t = max(0.0, min(1.0, float(getattr(self, '_notch_t', 0.0))))
+        use_notch = notch_t > 0.02
+        ear = 14.0 * notch_t
+        if use_notch:
+            fill_path, rim_path = self._build_mac_notch_paths(rect_f, ear, radius)
+        else:
+            fill_path = QPainterPath()
+            fill_path.addRoundedRect(rect_f, radius, radius)
+            rim_path = None
         
         if getattr(self, 'appearance_mode', 'glass') == "black":
-            # Sleek OLED Black Dynamic Island
+            # Sleek OLED Black Dynamic Island / Mac Notch
             bg_gradient = QLinearGradient(0, 0, 0, rect.height())
-            bg_gradient.setColorAt(0.0, QColor(14, 14, 18, 255))
+            bg_gradient.setColorAt(0.0, QColor(4, 4, 6, 255) if use_notch else QColor(14, 14, 18, 255))
             bg_gradient.setColorAt(0.35, QColor(5, 5, 8, 255))
             bg_gradient.setColorAt(1.0, QColor(2, 2, 4, 255))
             painter.setBrush(QBrush(bg_gradient))
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.drawRoundedRect(rect_f, radius, radius)
+            painter.drawPath(fill_path)
 
-            # Subtle hairline border
+            # Subtle hairline border (fades out at y=0 in Mac notch mode; softly echoes media album accent when playing)
+            rim_base = QColor(255, 255, 255)
+            mod = self.active_module
+            if mod is not None and mod.__class__.__name__ == "MediaModule" and self.current_state == "mini_player":
+                m_acc = mod.get_accent_color() if hasattr(mod, 'get_accent_color') else None
+                if isinstance(m_acc, QColor) and m_acc.isValid():
+                    rim_base = QColor(
+                        int(round(255 * 0.62 + m_acc.red() * 0.38)),
+                        int(round(255 * 0.62 + m_acc.green() * 0.38)),
+                        int(round(255 * 0.62 + m_acc.blue() * 0.38)),
+                    )
+
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.setPen(QPen(QColor(255, 255, 255, 38), 1.0))
-            painter.drawRoundedRect(rect_f.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
+            if use_notch and rim_path is not None:
+                rim_grad = QLinearGradient(0, 0, 0, rect.height())
+                rim_grad.setColorAt(0.0, QColor(rim_base.red(), rim_base.green(), rim_base.blue(), 0))
+                rim_grad.setColorAt(0.14, QColor(rim_base.red(), rim_base.green(), rim_base.blue(), 38))
+                rim_grad.setColorAt(1.0, QColor(rim_base.red(), rim_base.green(), rim_base.blue(), 48))
+                painter.setPen(QPen(QBrush(rim_grad), 1.0))
+                painter.drawPath(rim_path)
+            else:
+                painter.setPen(QPen(QColor(rim_base.red(), rim_base.green(), rim_base.blue(), 44), 1.0))
+                painter.drawRoundedRect(rect_f.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
         else:
             # Liquid Glass Background
             bg_gradient = QLinearGradient(0, 0, 0, rect.height())
@@ -399,47 +635,55 @@ class IsleGlass(QWidget):
             bg_gradient.setColorAt(1.0, QColor(0, 0, 5, 140))
             painter.setBrush(QBrush(bg_gradient))
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.drawRoundedRect(rect_f, radius, radius)
+            painter.drawPath(fill_path)
             
             gloss_gradient = QLinearGradient(0, 0, 0, rect.height())
-            gloss_gradient.setColorAt(0.0, QColor(255, 255, 255, 90))
+            gloss_gradient.setColorAt(0.0, QColor(255, 255, 255, 45 if use_notch else 90))
             gloss_gradient.setColorAt(0.3, QColor(255, 255, 255, 15))
             gloss_gradient.setColorAt(0.4, QColor(255, 255, 255, 0))
             gloss_gradient.setColorAt(0.8, QColor(255, 255, 255, 0))
             gloss_gradient.setColorAt(1.0, QColor(255, 255, 255, 50))
             painter.setBrush(QBrush(gloss_gradient))
-            painter.drawRoundedRect(rect_f, radius, radius)
+            painter.drawPath(fill_path)
             
             pen_gradient = QLinearGradient(0, 0, 0, rect.height())
-            pen_gradient.setColorAt(0.0, QColor(255, 255, 255, 180))
+            pen_gradient.setColorAt(0.0, QColor(255, 255, 255, 0 if use_notch else 180))
+            pen_gradient.setColorAt(0.16, QColor(255, 255, 255, 120))
             pen_gradient.setColorAt(0.5, QColor(255, 255, 255, 40))
             pen_gradient.setColorAt(1.0, QColor(255, 255, 255, 100))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(QPen(QBrush(pen_gradient), 1.5))
-            painter.drawRoundedRect(rect_f.adjusted(1.0, 1.0, -1.0, -1.0), radius, radius)
+            if use_notch and rim_path is not None:
+                painter.drawPath(rim_path)
+            else:
+                painter.drawRoundedRect(rect_f.adjusted(1.0, 1.0, -1.0, -1.0), radius, radius)
         
-        # pyrefly: ignore [missing-import]
-        from PyQt6.QtGui import QPainterPath
-        clip_path = QPainterPath()
-        clip_path.addRoundedRect(rect_f, radius, radius)
-        painter.setClipPath(clip_path)
+        painter.setClipPath(fill_path)
+
+        ear_offset = int(round(ear))
+        content_w = max(40, rect.width() - (ear_offset * 2))
+        content_rect = QRect(0, 0, content_w, rect.height())
+
+        painter.save()
+        if ear_offset:
+            painter.translate(ear_offset, 0)
 
         if self.active_module:
             if self.current_state == "idle":
-                self.active_module.paint_idle(painter, rect, self.anim_step)
+                self.active_module.paint_idle(painter, content_rect, self.anim_step)
             else:
-                self.active_module.paint_expanded(painter, rect, self.anim_step)
+                self.active_module.paint_expanded(painter, content_rect, self.anim_step)
 
         # Draw iOS Green Camera Privacy Dot Indicator if camera is active
         if self.is_camera_active():
-            dot_r = 4.0
+            dot_r = 3.5 if self.current_state == "idle" else 4.0
             if self.current_state == "idle":
                 # Occupies the exact slot of the idle equalizer
-                dot_cx = rect.width() - 28
-                dot_cy = rect.height() / 2
+                dot_cx = content_rect.width() - 20
+                dot_cy = content_rect.height() / 2
             else:
                 # Occupies the exact slot of the expanded equalizer
-                dot_cx = rect.width() - 28
+                dot_cx = content_rect.width() - 28
                 dot_cy = 25 if getattr(self.active_module, 'lyrics_stage', False) else 36
             
             # Outer glow
@@ -451,27 +695,115 @@ class IsleGlass(QWidget):
             painter.setBrush(QColor(52, 199, 89, 255))
             painter.drawEllipse(QRectF(dot_cx - dot_r, dot_cy - dot_r, dot_r*2, dot_r*2))
 
+        # Subtle bottom-center indicator bar when double-click hard-locked (matches active module / album accent)
+        if self.current_state == "mini_player" and getattr(self, '_hard_locked', False):
+            lock_col = None
+            if self.active_module and hasattr(self.active_module, 'get_accent_color'):
+                lock_col = self.active_module.get_accent_color()
+            if not isinstance(lock_col, QColor) or not lock_col.isValid():
+                lock_col = QColor(232, 236, 244)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(lock_col.red(), lock_col.green(), lock_col.blue(), 200))
+            bar_w = 22.0
+            painter.drawRoundedRect(
+                QRectF((content_rect.width() - bar_w) / 2.0, rect.height() - 5.5, bar_w, 2.5),
+                1.25,
+                1.25,
+            )
+
+        painter.restore()
+
     def is_camera_active(self) -> bool:
         for mod in self.modules:
             if getattr(mod, 'is_camera_in_use', False):
                 return True
         return False
 
+    def _content_x(self, x: float) -> float:
+        ear_offset = int(round(14.0 * max(0.0, float(getattr(self, '_notch_t', 0.0)))))
+        return x - ear_offset
+
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.RightButton:
             self.show_context_menu(event.globalPosition().toPoint())
             return
+
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._pinned_expanded = True
+            if self.current_state == "idle":
+                self.state_changed_signal.emit("mini_player")
+                return
             
         if self.current_state == "mini_player":
             if self.active_module:
-                self.active_module.on_mouse_press(event.position().x(), event.position().y(), self.current_state)
+                self.active_module.on_mouse_press(self._content_x(event.position().x()), event.position().y(), self.current_state)
 
     def mouseMoveEvent(self, event):
         if hasattr(self, 'geom_anim') and self.geom_anim.state() == QPropertyAnimation.State.Running:
             return
                 
         if self.active_module:
-            self.active_module.on_mouse_move(event.position().x(), event.position().y(), self.current_state)
+            self.active_module.on_mouse_move(self._content_x(event.position().x()), event.position().y(), self.current_state)
+
+    def _get_shelf_module(self):
+        return next(
+            (m for m in self.modules if m.__class__.__name__ == "ShelfModule" and self.is_module_enabled(m)),
+            None,
+        )
+
+    def _extract_local_drop_paths(self, mime_data) -> list[str]:
+        if mime_data is None or not mime_data.hasUrls():
+            return []
+        return [u.toLocalFile() for u in mime_data.urls() if u.isLocalFile() and u.toLocalFile()]
+
+    def dragEnterEvent(self, event):
+        shelf = self._get_shelf_module()
+        paths = self._extract_local_drop_paths(event.mimeData()) if shelf is not None else []
+        if shelf is not None and paths:
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+            shelf.drag_hovering = True
+            if shelf in self.cycle_list:
+                self.current_slot = self.cycle_list.index(shelf)
+            self.active_module = shelf
+            self._pinned_expanded = True
+            if self.current_state != "mini_player":
+                self.state_changed_signal.emit("mini_player")
+            else:
+                self.animate_state_change("mini_player")
+            return
+        event.ignore()
+
+    def dragMoveEvent(self, event):
+        shelf = self._get_shelf_module()
+        paths = self._extract_local_drop_paths(event.mimeData()) if shelf is not None else []
+        if shelf is not None and paths:
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+            return
+        event.ignore()
+
+    def dragLeaveEvent(self, event):
+        shelf = self._get_shelf_module()
+        if shelf is not None and getattr(shelf, 'drag_hovering', False):
+            shelf.drag_hovering = False
+            self.update()
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event):
+        shelf = self._get_shelf_module()
+        paths = self._extract_local_drop_paths(event.mimeData()) if shelf is not None else []
+        if shelf is not None:
+            shelf.drag_hovering = False
+            if getattr(shelf, '_self_drag_active', False):
+                shelf._dropped_on_self = True
+        if shelf is not None and paths:
+            shelf.add_paths(paths)
+            self._pinned_expanded = True
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+            return
+        event.ignore()
 
     def enterEvent(self, event):
         super().enterEvent(event)
@@ -485,6 +817,7 @@ class IsleGlass(QWidget):
                 getattr(mod, 'dragging_vol', False)
                 or getattr(mod, 'dragging_bright', False)
                 or getattr(mod, 'dragging_progress', False)
+                or getattr(mod, '_self_drag_active', False)
             )
         )
 
@@ -492,7 +825,10 @@ class IsleGlass(QWidget):
         super().leaveEvent(event)
         if self.active_module:
             if (
-                self._is_dragging_active()
+                self._hard_locked
+                or self._share_ui_open
+                or self._pinned_expanded
+                or self._is_dragging_active()
                 or getattr(self.active_module, 'lyrics_stage', False)
             ):
                 return
@@ -501,21 +837,25 @@ class IsleGlass(QWidget):
 
     def mouseReleaseEvent(self, event):
         if self.active_module:
-            self.active_module.on_mouse_release(event.position().x(), event.position().y(), self.current_state)
+            self.active_module.on_mouse_release(self._content_x(event.position().x()), event.position().y(), self.current_state)
 
-        if not self.rect().contains(event.position().toPoint()):
+        if not self._hard_locked and not self._pinned_expanded and not self.rect().contains(event.position().toPoint()):
             if self.current_state == "mini_player":
                 self.state_changed_signal.emit("idle")
 
     def mouseDoubleClickEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
-            if self.active_module and hasattr(self.active_module, 'on_double_click'):
-                self.active_module.on_double_click(event.position().x(), event.position().y(), self.current_state)
+            if self._hard_locked:
+                self._hard_locked = False
+                self._pinned_expanded = False
+                self.state_changed_signal.emit("idle")
             else:
-                for mod in self.modules:
-                    if mod.__class__.__name__ == 'BatteryModule':
-                        mod.on_double_click(event.position().x(), event.position().y(), self.current_state)
-                        break
+                self._hard_locked = True
+                self._pinned_expanded = True
+                if self.current_state != "mini_player":
+                    self.state_changed_signal.emit("mini_player")
+                else:
+                    self.update()
 
     def wheelEvent(self, event):
         if self.current_state != "mini_player":
@@ -549,7 +889,7 @@ class IsleGlass(QWidget):
         self.inactivity_timer.start(10000)
         
     def on_inactivity_timeout(self):
-        if self._is_dragging_active():
+        if self._hard_locked or self._pinned_expanded or self._is_dragging_active():
             self.reset_inactivity_timer()
             return
         if getattr(self, 'current_slot', 0) != 0:
@@ -562,11 +902,11 @@ class IsleGlass(QWidget):
 
     def show_context_menu(self, pos):
         # pyrefly: ignore [missing-import]
-        from PyQt6.QtWidgets import QMenu, QWidgetAction, QSlider, QWidget, QHBoxLayout
+        from PySide6.QtWidgets import QMenu, QWidgetAction, QSlider, QWidget, QHBoxLayout
         # pyrefly: ignore [missing-import]
-        from PyQt6.QtGui import QAction
+        from PySide6.QtGui import QAction
         # pyrefly: ignore [missing-import]
-        from PyQt6.QtCore import Qt
+        from PySide6.QtCore import Qt
 
         glass_style = '''
             QMenu {
@@ -623,7 +963,7 @@ class IsleGlass(QWidget):
         def on_sens_changed(val):
             self.scroll_sensitivity = val
             # pyrefly: ignore [missing-import]
-            from PyQt6.QtCore import QSettings
+            from PySide6.QtCore import QSettings
             QSettings("IsleGlass", "Settings").setValue("scroll_sensitivity", val)
             
         sens_slider.valueChanged.connect(on_sens_changed)
@@ -636,7 +976,7 @@ class IsleGlass(QWidget):
 
         # Appearance mode: Glass or Black
         # pyrefly: ignore [missing-import]
-        from PyQt6.QtGui import QActionGroup
+        from PySide6.QtGui import QActionGroup
         menu.addSeparator()
         mode_group = QActionGroup(menu)
         mode_group.setExclusive(True)
@@ -670,6 +1010,12 @@ class IsleGlass(QWidget):
         fs_action.setChecked(bool(getattr(self, 'auto_hide_fullscreen', True)))
         fs_action.triggered.connect(lambda checked: self.set_auto_hide_fullscreen(checked))
         menu.addAction(fs_action)
+
+        notch_action = QAction("Merge to Top (Mac Notch)", self)
+        notch_action.setCheckable(True)
+        notch_action.setChecked(bool(getattr(self, 'merge_top_on_expand', True)))
+        notch_action.triggered.connect(lambda checked: self.set_merge_top_on_expand(checked))
+        menu.addAction(notch_action)
 
         menu.addSeparator()
         settings_action = QAction("Settings…", self)
@@ -715,14 +1061,16 @@ class IsleGlass(QWidget):
             screen = self._get_target_screen_geometry()
             self.center_x = screen.left() + (screen.width() // 2)
             current_w = self.width()
-            self.move(self.center_x - current_w // 2, screen.top() + self.y_pos)
+            merge_active = (self.current_state == "mini_player") and getattr(self, 'merge_top_on_expand', True)
+            y_target = screen.top() if merge_active else (screen.top() + self.y_pos)
+            self.move(self.center_x - current_w // 2, y_target)
         except Exception as exc:
             LOGGER.warning("Reposition failed: %s", exc)
 
     def uninstall_app(self):
         import subprocess
         # pyrefly: ignore [missing-import]
-        from PyQt6.QtWidgets import QMessageBox
+        from PySide6.QtWidgets import QMessageBox
         reply = QMessageBox.question(self, "Uninstall IsleGlass", "Are you sure you want to uninstall?",
                                      QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                      QMessageBox.StandardButton.No)

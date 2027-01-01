@@ -7,9 +7,9 @@ import time
 import uuid
 
 # pyrefly: ignore [missing-import]
-from PyQt6.QtGui import QPainter, QColor, QFont, QPen, QBrush, QPainterPath, QLinearGradient, QRadialGradient
+from PySide6.QtGui import QPainter, QColor, QFont, QPen, QBrush, QPainterPath, QLinearGradient, QRadialGradient
 # pyrefly: ignore [missing-import]
-from PyQt6.QtCore import QRect, QRectF, Qt, QPoint, QPointF
+from PySide6.QtCore import QRect, QRectF, Qt, QPoint, QPointF
 from core.module import BaseModule
 
 
@@ -385,9 +385,9 @@ class ControlModule(BaseModule):
         self._vol_cooldown_until = 0.0
         self._bright_cooldown_until = 0.0
 
-        # Layout rects (dynamically synced to expanded size 380x172)
-        self.vol_rect = QRectF(22, 28, 336, 48)
-        self.bright_rect = QRectF(22, 96, 336, 48)
+        # Layout rects (dynamically synced to expanded size 412x142)
+        self.vol_rect = QRectF(22, 18, 368, 44)
+        self.bright_rect = QRectF(22, 76, 368, 44)
 
         self._running = False
         self._state_lock = threading.Lock()
@@ -409,10 +409,10 @@ class ControlModule(BaseModule):
         return True
 
     def get_idle_size(self):
-        return (140, 48)
+        return (124, 36)
 
     def get_expanded_size(self):
-        return (380, 172)
+        return (412, 142)
 
     def get_accent_color(self) -> QColor:
         return QColor(255, 255, 255)
@@ -420,9 +420,9 @@ class ControlModule(BaseModule):
     def _compute_rects(self, width: int, height: int) -> tuple[QRectF, QRectF]:
         pad_x = 22.0
         bar_w = max(120.0, width - pad_x * 2.0)
-        bar_h = 48.0
-        gap = 18.0
-        top_y = max(16.0, (height - (bar_h * 2.0 + gap)) / 2.0)
+        bar_h = 44.0 if height <= 152 else 48.0
+        gap = 14.0 if height <= 152 else 18.0
+        top_y = max(12.0, (height - (bar_h * 2.0 + gap)) / 2.0)
         v_rect = QRectF(pad_x, top_y, bar_w, bar_h)
         b_rect = QRectF(pad_x, top_y + bar_h + gap, bar_w, bar_h)
         return v_rect, b_rect
@@ -547,7 +547,9 @@ class ControlModule(BaseModule):
     def on_mouse_press(self, x, y, state):
         if state != "mini_player":
             return
-        v_rect, b_rect = self._compute_rects(self.island.width(), self.island.height())
+        ear_off = int(round(14.0 * max(0.0, float(getattr(self.island, '_notch_t', 0.0)))))
+        content_w = max(120, self.island.width() - ear_off * 2)
+        v_rect, b_rect = self._compute_rects(content_w, self.island.height())
         self.vol_rect = v_rect
         self.bright_rect = b_rect
 
@@ -616,15 +618,15 @@ class ControlModule(BaseModule):
         cy = rect.height() / 2.0
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        pw, ph = 30.0, 5.0
-        inset = 1.0
+        pw, ph = 26.0, 4.0
+        inset = 0.8
         inner_h = ph - inset * 2.0
         rad_o = ph / 2.0
         rad_i = inner_h / 2.0
 
         vol_disp = 0.0 if self.is_muted else self.volume_level
         for i, level in enumerate([vol_disp, self.brightness_level]):
-            ty = cy + (i * 11.0) - 5.0
+            ty = cy + (i * 8.0) - 6.0
             painter.setPen(QPen(QColor(255, 255, 255, 30), 0.5))
             painter.setBrush(QColor(40, 40, 45, 180))
             painter.drawRoundedRect(QRectF(cx - pw / 2.0, ty, pw, ph), rad_o, rad_o)

@@ -1,8 +1,8 @@
 from typing import Tuple
 # pyrefly: ignore [missing-import]
-from PyQt6.QtGui import QPainter, QColor
+from PySide6.QtGui import QPainter, QColor
 # pyrefly: ignore [missing-import]
-from PyQt6.QtCore import QRect
+from PySide6.QtCore import QRect
 import ctypes
 
 class BaseModule:
@@ -33,13 +33,13 @@ class BaseModule:
         """
         Returns (width, height) for the idle state.
         """
-        return (200, 48)
+        return (136, 36)
 
     def get_expanded_size(self) -> Tuple[int, int]:
         """
         Returns (width, height) for the expanded (mini_player) state.
         """
-        return (380, 172)
+        return (412, 142)
 
     def get_accent_color(self) -> QColor:
         """

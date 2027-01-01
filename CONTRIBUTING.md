@@ -32,8 +32,8 @@ Running from source never triggers the installer. Right-click the island and cho
 2. Register it in `main()` in `main.py`.
 
 ```python
-from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QColor
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
 from core.module import BaseModule
 
 class HelloModule(BaseModule):

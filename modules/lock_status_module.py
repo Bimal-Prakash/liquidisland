@@ -2,9 +2,9 @@ import ctypes
 import time
 from typing import Tuple
 # pyrefly: ignore [missing-import]
-from PyQt6.QtGui import QPainter, QColor, QFont, QPen, QBrush, QLinearGradient
+from PySide6.QtGui import QPainter, QColor, QFont, QPen, QBrush, QLinearGradient
 # pyrefly: ignore [missing-import]
-from PyQt6.QtCore import QRect, Qt, QRectF
+from PySide6.QtCore import QRect, Qt, QRectF
 from core.module import BaseModule
 
 VK_CAPITAL = 0x14
@@ -39,10 +39,10 @@ class LockStatusModule(BaseModule):
         return (time.time() - self.alert_time) < 1.8
 
     def get_idle_size(self) -> Tuple[int, int]:
-        return (160, 48)
+        return (150, 36)
 
     def get_expanded_size(self) -> Tuple[int, int]:
-        return (160, 48)
+        return (150, 36)
 
     def on_tick(self, step: int):
         curr_caps = self._get_caps_state()

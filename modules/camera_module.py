@@ -4,9 +4,9 @@ import threading
 import subprocess
 import ctypes
 # pyrefly: ignore [missing-import]
-from PyQt6.QtGui import QPainter, QColor, QFont, QPen, QBrush, QPainterPath, QLinearGradient
+from PySide6.QtGui import QPainter, QColor, QFont, QPen, QBrush, QPainterPath, QLinearGradient
 # pyrefly: ignore [missing-import]
-from PyQt6.QtCore import QRect, QRectF, Qt
+from PySide6.QtCore import QRect, QRectF, Qt
 from core.module import BaseModule
 
 class CameraModule(BaseModule):
@@ -29,10 +29,10 @@ class CameraModule(BaseModule):
         return True
 
     def get_idle_size(self):
-        return (160, 48)
+        return (124, 36)
 
     def get_expanded_size(self):
-        return (380, 172)
+        return (412, 142)
 
     def get_accent_color(self) -> QColor:
         # Using a highly saturated, neon green for the active indicator
@@ -113,8 +113,10 @@ class CameraModule(BaseModule):
 
     def on_mouse_press(self, x, y, state):
         if state == "mini_player":
-            w = self.island.width() if hasattr(self.island, 'width') else 380
-            button_rect = QRect((w - 80) // 2, 26, 80, 80)
+            ear_off = int(round(14.0 * max(0.0, float(getattr(self.island, '_notch_t', 0.0)))))
+            w = max(120, (self.island.width() - ear_off * 2) if hasattr(self.island, 'width') else 412)
+            h = self.island.height() if hasattr(self.island, 'height') else 142
+            button_rect = QRect((w - 80) // 2, max(10, int(h * 0.38) - 40), 80, 80)
             if button_rect.contains(int(x), int(y)):
                 if self.is_camera_in_use:
                     self.take_photo_action()
@@ -244,15 +246,17 @@ class CameraModule(BaseModule):
         painter.translate(0, 1)
 
     def paint_idle(self, painter: QPainter, rect: QRect, anim_step: int):
-        self.draw_thick_camera(painter, rect.width() / 2, rect.height() / 2, 26)
+        self.draw_thick_camera(painter, rect.width() / 2, rect.height() / 2, 25)
 
     def paint_expanded(self, painter: QPainter, rect: QRect, anim_step: int):
-        self.draw_thick_camera(painter, rect.width() / 2, 66, 68)
+        icon_cy = rect.height() * 0.39
+        icon_sz = min(74.0, rect.height() * 0.52)
+        self.draw_thick_camera(painter, rect.width() / 2, icon_cy, icon_sz)
 
         font = QFont("Segoe UI", 12, QFont.Weight.Bold)
         painter.setFont(font)
         painter.setPen(QColor(255, 255, 255))
 
         status = "Camera Active" if self.is_camera_in_use else "Camera"
-        text_rect = QRect(20, 120, rect.width() - 40, 30)
+        text_rect = QRect(20, rect.height() - 42, rect.width() - 40, 28)
         painter.drawText(text_rect, Qt.AlignmentFlag.AlignCenter, status)

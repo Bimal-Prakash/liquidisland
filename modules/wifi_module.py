@@ -1,9 +1,9 @@
 import asyncio
 import threading
 # pyrefly: ignore [missing-import]
-from PyQt6.QtGui import QPainter, QColor, QFont, QPen, QLinearGradient, QBrush
+from PySide6.QtGui import QPainter, QColor, QFont, QPen, QLinearGradient, QBrush
 # pyrefly: ignore [missing-import]
-from PyQt6.QtCore import QRect, QRectF, Qt
+from PySide6.QtCore import QRect, QRectF, Qt, QPointF
 from core.module import BaseModule
 
 class WifiModule(BaseModule):
@@ -27,10 +27,10 @@ class WifiModule(BaseModule):
         return True
 
     def get_idle_size(self):
-        return (160, 48)
+        return (124, 36)
 
     def get_expanded_size(self):
-        return (380, 172)
+        return (412, 142)
 
     def get_accent_color(self) -> QColor:
         return QColor(0, 120, 215) if self.is_on else QColor(100, 100, 100)
@@ -109,8 +109,10 @@ class WifiModule(BaseModule):
             
     def on_mouse_press(self, x, y, state):
         if state == "mini_player":
-            w = self.island.width() if hasattr(self.island, 'width') else 380
-            button_rect = QRect((w - 80) // 2, 26, 80, 80)
+            ear_off = int(round(14.0 * max(0.0, float(getattr(self.island, '_notch_t', 0.0)))))
+            w = max(120, (self.island.width() - ear_off * 2) if hasattr(self.island, 'width') else 412)
+            h = self.island.height() if hasattr(self.island, 'height') else 142
+            button_rect = QRect((w - 80) // 2, max(10, int(h * 0.38) - 40), 80, 80)
             if button_rect.contains(int(x), int(y)):
                 import time
                 self.is_on = not self.is_on
@@ -153,13 +155,24 @@ class WifiModule(BaseModule):
 
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        # 1. Semi-transparent glass base
-        painter.setPen(QPen(QColor(255, 255, 255, 110), pw, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        ratio = max(0.0, min(1.0, glow_intensity / 0.5))
+        dim = 0.28 + 0.72 * ratio
+
+        # Soft Wi-Fi blue halo when On
+        if ratio > 0.05:
+            halo_alpha = int(65 * ratio)
+            painter.setPen(QPen(QColor(59, 130, 246, halo_alpha), pw * 2.1, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            for r in [r1, r2, r3]:
+                painter.drawArc(QRectF(center_x - r/2, dot_cy - r/2, r, r), start_angle, span_angle)
+
+        # 1. Semi-transparent glass base (dim when Off, bright when On)
+        painter.setPen(QPen(QColor(255, 255, 255, int(115 * dim)), pw, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         for r in [r1, r2, r3]:
             painter.drawArc(QRectF(center_x - r/2, dot_cy - r/2, r, r), start_angle, span_angle)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(255, 255, 255, 110))
+        painter.setBrush(QColor(255, 255, 255, int(115 * dim)))
         painter.drawEllipse(QRectF(center_x - dot_r/2, dot_cy - dot_r/2, dot_r, dot_r))
 
         # Soft inner shadow (simulated with a slight dark offset)
@@ -175,28 +188,26 @@ class WifiModule(BaseModule):
 
         # 2. INTERNAL GLOW (Additive warm white light)
         if glow_intensity > 0.001:
-            ratio = glow_intensity / 0.5
-            glow_alpha = int(115 * ratio) # 45% opacity max
+            glow_alpha = int(135 * ratio)
             
             painter.save()
             painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
             
-            # Warm white #FAFAFA
-            painter.setPen(QPen(QColor(250, 250, 250, glow_alpha), pw * 0.75, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.setPen(QPen(QColor(235, 245, 255, glow_alpha), pw * 0.85, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             for r in [r1, r2, r3]:
                 painter.drawArc(QRectF(center_x - r/2, dot_cy - r/2, r, r), start_angle, span_angle)
                 
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(250, 250, 250, glow_alpha))
-            w_dot = dot_r * 0.75
+            painter.setBrush(QColor(235, 245, 255, glow_alpha))
+            w_dot = dot_r * 0.85
             painter.drawEllipse(QRectF(center_x - w_dot/2, dot_cy - w_dot/2, w_dot, w_dot))
             
             painter.restore()
 
         # 3. Reflections (Very subtle white highlight gradient)
         refl_grad = QLinearGradient(center_x, top_y, center_x, bottom_y)
-        refl_grad.setColorAt(0, QColor(255, 255, 255, 120))
+        refl_grad.setColorAt(0, QColor(255, 255, 255, int(125 * dim)))
         refl_grad.setColorAt(1, QColor(255, 255, 255, 0))
         
         painter.setPen(QPen(QBrush(refl_grad), pw, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
@@ -209,8 +220,7 @@ class WifiModule(BaseModule):
         painter.drawEllipse(QRectF(center_x - dot_r/2, dot_cy - dot_r/2, dot_r, dot_r))
 
         # 4. Thin edge highlight
-        # Drawn 1px offset up to catch the top edge
-        painter.setPen(QPen(QColor(255, 255, 255, 200), 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.setPen(QPen(QColor(255, 255, 255, int(210 * dim)), 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.translate(0, -1)
         for r in [r1, r2, r3]:
@@ -218,16 +228,22 @@ class WifiModule(BaseModule):
         painter.translate(0, 1)
 
     def paint_idle(self, painter: QPainter, rect: QRect, anim_step: int):
-        self.draw_thick_wifi(painter, rect.width() / 2, rect.height() / 2, 26, self.glow_intensity)
+        self.draw_thick_wifi(painter, rect.width() / 2, rect.height() / 2, 23, self.glow_intensity)
 
     def paint_expanded(self, painter: QPainter, rect: QRect, anim_step: int):
-        # Draw custom thick icon in the center
-        self.draw_thick_wifi(painter, rect.width() / 2, 66, 68, self.glow_intensity)
+        # Draw custom thick icon in the center (optically matched to Bluetooth/Camera/Battery)
+        icon_cy = rect.height() * 0.36
+        icon_sz = min(64.0, rect.height() * 0.45)
+        self.draw_thick_wifi(painter, rect.width() / 2, icon_cy, icon_sz, self.glow_intensity)
         
         # Draw connected text below the button
-        font = QFont("Segoe UI", 12, QFont.Weight.Bold)
+        font = QFont("Segoe UI", 12, QFont.Weight.DemiBold)
         painter.setFont(font)
-        painter.setPen(QColor(255, 255, 255))
-        status = self.ssid if self.connected and self.is_on else ("Not Connected" if self.is_on else "Off")
-        text_rect = QRect(20, 120, rect.width() - 40, 30)
+        if self.is_on:
+            painter.setPen(QColor(255, 255, 255) if self.connected else QColor(210, 218, 232))
+            status = self.ssid if self.connected else "Not Connected"
+        else:
+            painter.setPen(QColor(130, 136, 150))
+            status = "Off"
+        text_rect = QRect(20, rect.height() - 42, rect.width() - 40, 28)
         painter.drawText(text_rect, Qt.AlignmentFlag.AlignCenter, status)

@@ -2,7 +2,7 @@ import signal
 import sys
 import logging
 # pyrefly: ignore [missing-import]
-from PyQt6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication
 from core.logging_setup import setup_logging
 from core.island import IsleGlass
 from modules.time_module import TimeModule
@@ -13,6 +13,8 @@ from modules.battery_module import BatteryModule
 from modules.camera_module import CameraModule
 from modules.control_module import ControlModule
 from modules.lock_status_module import LockStatusModule
+from modules.tray_module import ShelfModule
+from modules.timer_module import TimerModule
 
 setup_logging(level=logging.INFO)
 
@@ -21,9 +23,9 @@ import shutil
 import winreg
 import subprocess
 # pyrefly: ignore [missing-import]
-from PyQt6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication, QMessageBox
 # pyrefly: ignore [missing-import]
-from PyQt6.QtGui import QIcon
+from PySide6.QtGui import QIcon
 
 def get_resource_path(relative_path):
     if hasattr(sys, '_MEIPASS'):
@@ -163,14 +165,19 @@ def main():
     # Register modules
     island.register_module(TimeModule)
     island.register_module(MediaModule)
+    island.register_module(ControlModule)
+    island.register_module(ShelfModule)
+    island.register_module(TimerModule)
     island.register_module(WifiModule)
     island.register_module(BluetoothModule)
     island.register_module(BatteryModule)
     island.register_module(CameraModule)
-    island.register_module(ControlModule)
     island.register_module(LockStatusModule)
 
     signal.signal(signal.SIGINT, lambda *_: island.quit_app())
+
+    island.update_available_signal.connect(lambda _info: island.open_settings_dialog())
+    island.start_background_update_check()
 
     island.state_changed_signal.emit("ready")
     island.show()
