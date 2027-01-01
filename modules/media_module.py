@@ -260,31 +260,34 @@ class MediaModule(BaseModule):
         if hasattr(self, 'last_toggle_time') and time.time() - self.last_toggle_time < 1.5:
             playing = self.is_playing
             
-        if pos == -1.0 or end == -1.0:
-            return
+        track_sig = (title, artist)
+        is_new_track = (not hasattr(self, '_last_track_sig') or self._last_track_sig != track_sig)
+        self._last_track_sig = track_sig
+
+        has_timeline = (pos >= 0.0 and end >= 0.0)
+        if has_timeline:
+            if not hasattr(self, 'last_raw_pos'):
+                self.last_raw_pos = -1.0
+            is_fresh_update = (pos != self.last_raw_pos) or is_new_track
+            self.last_raw_pos = pos
             
-        is_new_track = (not hasattr(self, '_last_title') or self._last_title != title)
-        self._last_title = title
-        
-        if not hasattr(self, 'last_raw_pos'):
-            self.last_raw_pos = -1.0
-        is_fresh_update = (pos != self.last_raw_pos) or is_new_track
-        self.last_raw_pos = pos
-        
-        if is_new_track and hasattr(self, 'last_seek_time'):
-            self.last_seek_time = 0
-            
-        if hasattr(self, 'last_seek_time') and time.time() - self.last_seek_time < 1.5:
-            pos = getattr(self, 'seek_target_pos', self.media_pos)
-        else:
-            if not hasattr(self, 'media_pos') or is_new_track:
-                self.media_pos = pos
-            elif is_fresh_update:
-                if abs(self.media_pos - pos) > 0.5:
+            if is_new_track and hasattr(self, 'last_seek_time'):
+                self.last_seek_time = 0
+                
+            if hasattr(self, 'last_seek_time') and time.time() - self.last_seek_time < 1.5:
+                pos = getattr(self, 'seek_target_pos', self.media_pos)
+            else:
+                if not hasattr(self, 'media_pos') or is_new_track:
                     self.media_pos = pos
+                elif is_fresh_update:
+                    if abs(self.media_pos - pos) > 0.5:
+                        self.media_pos = pos
+            self.media_end = end
+        elif is_new_track:
+            self.media_pos = 0.0
+            self.media_end = 0.0
                     
         self.is_playing = playing
-        self.media_end = end
         
         if thumb_bytes and thumb_bytes != self.media_thumb_bytes:
             self.media_thumb_bytes = thumb_bytes
@@ -302,7 +305,7 @@ class MediaModule(BaseModule):
                 artist,
                 self.media_pos,
                 album=self.media_album,
-                duration_s=end,
+                duration_s=self.media_end,
                 trigger_fetch=True,
             )
 

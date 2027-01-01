@@ -166,7 +166,7 @@ class TimerModule(BaseModule):
 
         painter.setPen(QColor(255, 255, 255))
         painter.setFont(QFont("Segoe UI", 11, QFont.Weight.Bold))
-        lbl = "Focus Complete!" if finished else ("Focus Running" if self.running else "Focus Timer")
+        lbl = "Focus Complete!" if finished else ("Focus" if self.running else "Focus Timer")
         painter.drawText(QRectF(right_x, 16, right_w, 22), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, lbl)
 
         # Preset chips

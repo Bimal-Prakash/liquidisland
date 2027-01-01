@@ -23,12 +23,12 @@ _HEADERS = {"User-Agent": "IsleGlass/1.0"}
 
 _TIMESTAMP_RE = re.compile(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]")
 _FEAT_PAREN_RE = re.compile(
-    r"\s*[\(\[]\s*(?:feat\.?|ft\.?|featuring|with|remaster(?:ed)?|live|version|edit|mono|stereo|"
+    r"\s*[\(\[]\s*(?:feat\.?|ft\.?|featuring|with|(?:\d{4}\s+)?remaster(?:ed)?|live|version|edit|mono|stereo|"
     r"deluxe|explicit|clean|official|audio|video|lyric|bonus\s+track)[^\)\]]*[\)\]]",
     re.IGNORECASE,
 )
 _DASH_SUFFIX_RE = re.compile(
-    r"\s+-\s+(?:remaster(?:ed)?|live|single|radio\s+edit|bonus\s+track|acoustic|sped\s+up|slowed).*$",
+    r"\s+(?:-|–|\|)\s+(?:(?:\d{4}\s+)?remaster(?:ed)?|live|single|radio\s+edit|bonus\s+track|acoustic|sped\s+up|slowed|official.*|youtube).*$",
     re.IGNORECASE,
 )
 _FEAT_INLINE_RE = re.compile(r"\s+(?:feat\.?|ft\.?|featuring)\s+.*$", re.IGNORECASE)
@@ -43,6 +43,7 @@ class LyricsRecord:
     plain_lines: tuple[str, ...]
     fetched_at: float
     source: str = "lrclib"
+    transient_error: bool = False
 
 
 def clean_track_and_artist(title: str, artist: str) -> tuple[str, str]:
@@ -260,9 +261,15 @@ def fetch_lyrics_record(
         attempts.append(p2)
 
     best_payload: dict[str, Any] | None = None
+    had_transient = False
+    had_definitive = False
     try:
         for params in attempts:
             status, data = _http_get_json(f"{LRCLIB_BASE_URL}/get", params, timeout_s)
+            if status in (200, 404):
+                had_definitive = True
+            elif status == 0 or status == 429 or status >= 500:
+                had_transient = True
             if status == 200 and isinstance(data, dict) and (
                 data.get("syncedLyrics") or data.get("plainLyrics") or data.get("instrumental")
             ):
@@ -274,6 +281,10 @@ def fetch_lyrics_record(
             if clean_a:
                 q_params["artist_name"] = clean_a
             s_status, items = _http_get_json(f"{LRCLIB_BASE_URL}/search", q_params, timeout_s)
+            if s_status in (200, 404):
+                had_definitive = True
+            elif s_status == 0 or s_status == 429 or s_status >= 500:
+                had_transient = True
             if s_status == 200 and isinstance(items, list) and items:
                 hit = _pick_best_search_hit(items, clean_t, clean_a, duration_s)
                 if hit and (
@@ -282,10 +293,19 @@ def fetch_lyrics_record(
                 ):
                     best_payload = hit
     except Exception as exc:
+        had_transient = True
         LOGGER.debug("LRCLIB lookup failed for %r by %r: %s", title, artist, exc)
 
     if not best_payload:
-        return LyricsRecord(norm_key, "none", (), (), (), time.monotonic())
+        return LyricsRecord(
+            norm_key,
+            "none",
+            (),
+            (),
+            (),
+            time.monotonic(),
+            transient_error=(had_transient and not had_definitive),
+        )
 
     if best_payload.get("instrumental") and not best_payload.get("syncedLyrics"):
         return LyricsRecord(norm_key, "instrumental", (), (), ("Instrumental",), time.monotonic())
@@ -380,7 +400,7 @@ class LyricsManager:
                         duration_s=duration_s,
                     )
             except Exception:
-                rec = LyricsRecord(key, "none", (), (), (), time.monotonic())
+                rec = LyricsRecord(key, "none", (), (), (), time.monotonic(), transient_error=True)
             with self._lock:
                 self._in_flight.discard(key)
                 self._cache[key] = rec
@@ -419,6 +439,14 @@ class LyricsManager:
 
         with self._lock:
             rec = self._cache.get(key)
+            if (
+                rec is not None
+                and rec.transient_error
+                and trigger_fetch
+                and (time.monotonic() - rec.fetched_at) > 15.0
+            ):
+                self._cache.pop(key, None)
+                rec = None
             loading = key in self._in_flight
             if rec is None and not loading and trigger_fetch:
                 self._in_flight.add(key)

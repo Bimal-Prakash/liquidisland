@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+import unittest.mock
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -144,6 +145,17 @@ class IslandAndModuleTests(unittest.TestCase):
         timer.reset_timer()
         self.assertFalse(timer.running)
         self.assertEqual(timer.remaining_s, 600.0)
+
+    def test_media_update_without_timeline_still_updates_track_and_triggers_lyrics(self):
+        island = self._make_island()
+        media = MediaModule(island)
+        media.live_lyrics_enabled = True
+        with patch.object(media._lyrics, "get_snapshot") as mock_snap:
+            media.update_media("Chrome", "Test Track", "Test Artist", True, -1.0, -1.0, b"")
+        self.assertEqual(media.media_title, "Test Track")
+        self.assertEqual(media.media_artist, "Test Artist")
+        self.assertTrue(media.is_playing)
+        mock_snap.assert_called_once()
 
     def test_shelf_module_dedupe_prune_and_clear(self):
         island = self._make_island()
