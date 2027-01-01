@@ -66,8 +66,7 @@ class LockStatusModule(BaseModule):
 
         name, is_on = self.active_alert
 
-        # Accent Glow Color
-        # ponytail: amber for ON, gray for OFF – green is reserved for camera privacy dot
+        # Accent Glow Color (amber for ON, gray for OFF)
         dot_color = QColor(255, 179, 0) if is_on else QColor(142, 142, 147)
         text_str = f"{name.upper()} {'ON' if is_on else 'OFF'}"
 

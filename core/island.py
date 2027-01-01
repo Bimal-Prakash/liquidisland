@@ -674,27 +674,6 @@ class IsleGlass(QWidget):
             else:
                 self.active_module.paint_expanded(painter, content_rect, self.anim_step)
 
-        # Draw iOS Green Camera Privacy Dot Indicator if camera is active
-        if self.is_camera_active():
-            dot_r = 3.5 if self.current_state == "idle" else 4.0
-            if self.current_state == "idle":
-                # Occupies the exact slot of the idle equalizer
-                dot_cx = content_rect.width() - 20
-                dot_cy = content_rect.height() / 2
-            else:
-                # Occupies the exact slot of the expanded equalizer
-                dot_cx = content_rect.width() - 28
-                dot_cy = 25 if getattr(self.active_module, 'lyrics_stage', False) else 36
-            
-            # Outer glow
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(52, 199, 89, 90))
-            painter.drawEllipse(QRectF(dot_cx - dot_r*1.6, dot_cy - dot_r*1.6, dot_r*3.2, dot_r*3.2))
-            
-            # Inner solid dot
-            painter.setBrush(QColor(52, 199, 89, 255))
-            painter.drawEllipse(QRectF(dot_cx - dot_r, dot_cy - dot_r, dot_r*2, dot_r*2))
-
         # Subtle bottom-center indicator bar when double-click hard-locked (matches active module / album accent)
         if self.current_state == "mini_player" and getattr(self, '_hard_locked', False) and rect.height() >= 64:
             lock_col = None
@@ -712,12 +691,6 @@ class IsleGlass(QWidget):
             )
 
         painter.restore()
-
-    def is_camera_active(self) -> bool:
-        for mod in self.modules:
-            if getattr(mod, 'is_camera_in_use', False):
-                return True
-        return False
 
     def _content_x(self, x: float) -> float:
         ear_offset = int(round(14.0 * max(0.0, float(getattr(self, '_notch_t', 0.0)))))

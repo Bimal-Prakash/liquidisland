@@ -23,12 +23,20 @@ jobs:
         run: ruff check --select E9,F63,F7,F82 .
       - name: Import check
         run: python -c "import main"
+      - name: Run unit tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m unittest discover -s tests -v
       - name: Build executable
         run: pyinstaller --noconfirm --onefile --windowed --name IsleGlass --icon icon.ico --add-data "icon.ico;." main.py
+      - name: Generate SHA-256 checksum
+        run: python -c "import hashlib, pathlib; p = pathlib.Path('dist/IsleGlass.exe'); h = hashlib.sha256(p.read_bytes()).hexdigest(); pathlib.Path('dist/IsleGlass.exe.sha256').write_text(f'{h}  IsleGlass.exe\n', encoding='utf-8'); print(h)"
       - uses: actions/upload-artifact@v4
         with:
           name: IsleGlass
-          path: dist/IsleGlass.exe
+          path: |
+            dist/IsleGlass.exe
+            dist/IsleGlass.exe.sha256
           if-no-files-found: error
 
   release:
@@ -44,4 +52,4 @@ jobs:
       - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" IsleGlass.exe --repo "$GITHUB_REPOSITORY" --draft --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" IsleGlass.exe IsleGlass.exe.sha256 --repo "$GITHUB_REPOSITORY" --draft --generate-notes

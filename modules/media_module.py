@@ -364,21 +364,20 @@ class MediaModule(BaseModule):
         painter.setPen(QPen(QColor(255, 255, 255, 34), 0.8))
         painter.drawRoundedRect(art_x, art_y, art_size, art_size, int(art_size/2), int(art_size/2))
         
-        if not (hasattr(self.island, 'is_camera_active') and self.island.is_camera_active()):
-            vis_x = rect.width() - 28
-            painter.setPen(Qt.PenStyle.NoPen)
-            if self.is_playing:
-                painter.setBrush(self._resolved_accent_color())
-                for i in range(4):
-                    h = 3 + 7 * abs(math.cos((anim_step * 0.15) + (i * 0.8)))
-                    y = (rect.height() - h) / 2
-                    painter.drawRoundedRect(int(vis_x + (i*4)), int(y), 2, int(h), 1, 1)
-            else:
-                painter.setBrush(QColor(180, 188, 204, 155))
-                for i in range(4):
-                    h = 3
-                    y = (rect.height() - h) / 2
-                    painter.drawRoundedRect(int(vis_x + (i*4)), int(y), 2, int(h), 1, 1)
+        vis_x = rect.width() - 28
+        painter.setPen(Qt.PenStyle.NoPen)
+        if self.is_playing:
+            painter.setBrush(self._resolved_accent_color())
+            for i in range(4):
+                h = 3 + 7 * abs(math.cos((anim_step * 0.15) + (i * 0.8)))
+                y = (rect.height() - h) / 2
+                painter.drawRoundedRect(int(vis_x + (i*4)), int(y), 2, int(h), 1, 1)
+        else:
+            painter.setBrush(QColor(180, 188, 204, 155))
+            for i in range(4):
+                h = 3
+                y = (rect.height() - h) / 2
+                painter.drawRoundedRect(int(vis_x + (i*4)), int(y), 2, int(h), 1, 1)
 
     def _get_expanded_layout(self, width: int, height: int, has_inline_lyric: bool):
         is_stage = self.lyrics_stage
@@ -675,7 +674,7 @@ class MediaModule(BaseModule):
         btn_hov = layout["btn_rect"].adjusted(-4, -4, 4, 4).contains(int(hx), int(hy))
         self._draw_lyrics_badge(painter, layout["btn_rect"], bool(lyr_cur), is_stage, accent, hovered=btn_hov)
         
-        if self.is_playing and not (hasattr(self.island, 'is_camera_active') and self.island.is_camera_active()):
+        if self.is_playing:
             painter.setBrush(accent)
             painter.setPen(Qt.PenStyle.NoPen)
             vis_x = layout["vis_x"]

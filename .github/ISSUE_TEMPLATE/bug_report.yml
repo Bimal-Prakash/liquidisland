@@ -22,15 +22,18 @@ body:
       options:
         - Not sure
         - Island (window, animation, menu)
-        - Installer / uninstaller
-        - Media
-        - Time
+        - Settings
+        - Installer / updater / uninstaller
+        - Media & Lyrics
+        - IsleDrop
+        - Focus Timer
+        - Volume / brightness
         - Wi-Fi
         - Bluetooth
-        - Battery
+        - Battery & Energy Saver
         - Camera
-        - Volume / brightness
         - Lock status
+        - Time
     validations:
       required: true
   - type: input

@@ -4,7 +4,7 @@ Bug reports, ideas and pull requests are welcome. For anything larger than a sma
 
 ## Setup
 
-You need Windows 10 or 11 and Python 3.10 to 3.12. Newer Python versions have no prebuilt `winsdk` wheels, so pip would try to compile it.
+You need Windows 10 or 11 and Python 3.10 to 3.12 (`winsdk` does not publish prebuilt wheels for Python 3.13+ yet; migrating to modular `winrt-*` packages is planned for 3.13+ support).
 
 Fork the repository, clone your fork, then from its folder:
 
@@ -22,9 +22,13 @@ Running from source never triggers the installer. Right-click the island and cho
 | Path | Purpose |
 | --- | --- |
 | `main.py` | Entry point, installer, module registration |
-| `core/island.py` | The window: animation, input, context menu, uninstaller |
+| `core/island.py` | Window behavior, animation, input, context menu, uninstaller |
 | `core/module.py` | `BaseModule`, the interface every module implements |
+| `core/settings_dialog.py` | Settings UI wired to `QSettings` and runtime state |
+| `core/lyrics.py` | LRCLIB client and `.lrc` parser |
+| `core/updater.py` | GitHub Releases checker and updater |
 | `modules/` | One file per feature |
+| `tests/` | Headless unit tests (`unittest`) |
 
 ## Writing a module
 
@@ -54,7 +58,7 @@ class HelloModule(BaseModule):
 
 - Keep each pull request to one change.
 - Run the lint check that CI runs: `pip install ruff`, then `ruff check --select E9,F63,F7,F82 .`
-- There is no automated test suite yet, so describe what you tested by hand.
+- Run the headless test suite: `python -m unittest discover -s tests -v` (and describe any manual UI checks on Windows).
 - Use [Conventional Commits](https://www.conventionalcommits.org/) prefixes such as `feat:` and `fix:`.
 
 By contributing you agree that your work is licensed under the [MIT License](LICENSE), and to follow the [Code of Conduct](CODE_OF_CONDUCT.md).

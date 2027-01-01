@@ -44,7 +44,7 @@ class IsleGlassSettingsDialog(QDialog):
         "WifiModule": "Wi-Fi",
         "BluetoothModule": "Bluetooth",
         "BatteryModule": "Battery",
-        "CameraModule": "Camera Indicator",
+        "CameraModule": "Camera",
         "LockStatusModule": "Caps / Num Lock HUD",
         "TimeModule": "Clock (Always On)",
     }

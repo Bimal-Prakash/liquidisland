@@ -35,8 +35,7 @@ class CameraModule(BaseModule):
         return (412, 142)
 
     def get_accent_color(self) -> QColor:
-        # Using a highly saturated, neon green for the active indicator
-        return QColor(0, 255, 64) if self.is_camera_in_use else QColor(255, 255, 255)
+        return QColor(255, 255, 255)
 
     def on_start(self):
         self._running = True

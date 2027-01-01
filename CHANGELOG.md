@@ -6,13 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
-- Renamed the product from LiquidIsland to IsleGlass. Installing IsleGlass removes an existing LiquidIsland install, and the scroll sensitivity setting carries over.
+- Renamed the product and repository configuration from LiquidIsland to IsleGlass (`Bimal-Prakash/IsleGlass`). Installing IsleGlass removes an existing LiquidIsland install, and the scroll sensitivity setting carries over.
 
 ### Fixed
 
-- Added the missing `psutil`, `pycaw`, `comtypes` and `screen-brightness-control` entries to `requirements.txt`. A clean install could not start without them.
+- Cleaned up `requirements.txt` by removing unused `pycaw` and `comtypes` dependencies and listing `pywin32>=306` explicitly.
 
 ### Added
 
-- Contributing guide, code of conduct, security policy, and issue and pull request templates.
-- GitHub Actions workflow that builds `IsleGlass.exe` and drafts a release for version tags.
+- Settings window, IsleDrop file stash with Windows Share support, Synced Lyrics stage with album-cover accent theming, Focus Timer, Glass/Black appearance toggle, Mac Notch merge mode, double-click pinning, and fullscreen auto-hide.
+- Refreshed `README.md` with rendered showcase screenshots, interaction guide, and Python 3.10–3.12 compatibility notes.
+- Headless unit test suite in `tests/` (`unittest`), contributing guide, code of conduct, security policy, and issue/PR templates.
+- GitHub Actions workflow that runs unit tests, builds `IsleGlass.exe`, generates `IsleGlass.exe.sha256`, and drafts a release for version tags.
